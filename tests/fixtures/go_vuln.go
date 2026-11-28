@@ -77,3 +77,12 @@ func renderBio(w http.ResponseWriter, r *http.Request) {
 	_ = template.HTML("<b>" + bio + "</b>") // XSS005 concatenation
 }
 
+// --- AUTH001: Go routes without auth middleware ---
+func goAuthRoutes(r *gin.Engine, mux *mux.Router) {
+	r.GET("/admin/users", listUsers) // AUTH001: gin route, no middleware
+	mux.HandleFunc("/internal/metrics", metricsHandler) // AUTH001: mux, no auth
+	r.Route("/admin", func(r chi.Router) {
+		r.Get("/users", listUsers) // AUTH001: chi route, no auth in block
+	})
+}
+

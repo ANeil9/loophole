@@ -251,7 +251,7 @@ EXPECTED = {
                    "CRY005", "LOG001", "LDAP001", "HDR001"},
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
-                   "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005"},
+                   "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
