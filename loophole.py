@@ -1434,10 +1434,131 @@ _SENSITIVE_PATH = re.compile(
     r"(?i)/(admin|administrator|private|internal|dashboard|manage|"
     r"management|settings|config|account)(/|$|\?)")
 
+# Middleware / handler names that look like authentication, shared by the
+# Go branch of AUTH001 (gin / chi / gorilla-mux).
+_AUTH_SHAPED = re.compile(
+    r"(?i)(auth|jwt|session|login|verifyToken|ensureAuth|checkAuth|"
+    r"requireAuth|isAuthenticated|passport)")
+
+# Route-registration methods: gin (GET/POST/...), chi (Get/Post/...),
+# gorilla/mux (HandleFunc/Handle).
+_GO_ROUTE_METHODS = (
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+    "Get", "Post", "Put", "Patch", "Delete", "Head", "Options",
+    "HandleFunc", "Handle")
+
+
+def _auth001_go(ctx):
+    """Go branch of AUTH001: gin / chi / gorilla-mux routes.
+
+    Two passes: first collect route groups (gin ``Group``, mux
+    ``PathPrefix(...).Subrouter()``) and any ``.Use(auth...)`` middleware
+    so a group defined after its routes still counts; then scan route
+    registrations, resolving each route's full path through its group or
+    enclosing chi ``Route`` block and flagging sensitive paths with no
+    auth-shaped middleware on the line, the group, or the block.
+    """
+    out = []
+    groups = {}      # var -> {"prefix": str, "auth": bool}
+    authed_vars = set()
+    for raw in ctx.lines:
+        # trailing // comments must not count: a fixture note like
+        # "// AUTH001" contains "auth" but is not middleware
+        line = raw.split("//")[0]
+        m = re.search(
+            r"(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"\s*(?:,\s*(.*?))?\)",
+            line)
+        if m:
+            recv = m.group(2)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(3)
+            groups[m.group(1)] = {
+                "prefix": prefix,
+                "auth": bool(m.group(4)
+                             and _AUTH_SHAPED.search(m.group(4))),
+            }
+            continue
+        m = re.search(
+            r"(\w+)\s*:?=\s*(\w+)\.PathPrefix\(\s*\"([^\"]*)\"\s*\)"
+            r"\.Subrouter\(\)", line)
+        if m:
+            recv = m.group(2)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(3)
+            groups[m.group(1)] = {"prefix": prefix, "auth": False}
+            continue
+        m = re.search(r"(\w+)\.Use\(\s*(.*)\)", line)
+        if m and _AUTH_SHAPED.search(m.group(2)):
+            if m.group(1) in groups:
+                groups[m.group(1)]["auth"] = True
+            else:
+                authed_vars.add(m.group(1))
+    methods = "|".join(_GO_ROUTE_METHODS)
+    depth = 0
+    blocks = []  # [prefix, auth, depth-after-opening-line]
+    for i, raw in enumerate(ctx.lines, 1):
+        line = raw.split("//")[0]
+        while blocks and blocks[-1][2] > depth:
+            blocks.pop()
+        # chi Route / Group closure: r.Route("/admin", func(r chi.Router) {
+        m = re.search(
+            r"(\w+)\.Route\(\s*\"([^\"]*)\"\s*,\s*func\s*\(\s*(\w+)", line)
+        if m:
+            recv = m.group(1)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(2)
+            blocks.append([prefix, False, 0])
+        else:
+            m = re.search(r"(\w+)\.Group\(\s*func\s*\(\s*(\w+)", line)
+            if m:
+                recv = m.group(1)
+                blocks.append([groups.get(recv, {}).get("prefix", ""),
+                               False, 0])
+        # .Use(auth...) inside a block protects the whole block
+        m = re.search(r"(\w+)\.Use\(\s*(.*)\)", line)
+        if m and blocks and _AUTH_SHAPED.search(m.group(2)):
+            blocks[-1][1] = True
+        m = re.search(
+            r"(\w+)\.(" + methods + r")\s*\(\s*\"([^\"]*)\"", line)
+        if m:
+            recv, path = m.group(1), m.group(3)
+            full = path
+            if blocks:
+                full = blocks[-1][0] + path
+            elif recv in groups:
+                full = groups[recv]["prefix"] + path
+            if _SENSITIVE_PATH.search(full):
+                # auth may sit before the call (r.With(auth).Get(...)),
+                # after the path (..., AuthMiddleware(), h), on the
+                # group, or on the enclosing block — but never in the
+                # path string itself.
+                before, rest = line[:m.start()], line[m.end():]
+                if not (_AUTH_SHAPED.search(before)
+                        or _AUTH_SHAPED.search(rest)
+                        or recv in authed_vars
+                        or (recv in groups and groups[recv]["auth"])
+                        or (blocks and blocks[-1][1])):
+                    out.append(ctx.hit(
+                        "AUTH001", "medium",
+                        "Sensitive Go route without auth middleware?", i,
+                        "A Go route under /admin (or similar) shows no auth "
+                        "middleware in its handler chain or on its route "
+                        "group — it may be exposed to anonymous users. "
+                        "(Heuristic: verify manually.)",
+                        "Add authentication middleware (e.g. "
+                        "AuthMiddleware / RequireAuth) to the route or its "
+                        "group."))
+        # brace depth AFTER this line: a block stays open while the
+        # current depth is at least the depth its opening line reached
+        delta = line.count("{") - line.count("}")
+        depth += delta
+        if blocks and blocks[-1][2] == 0:
+            blocks[-1][2] = depth
+    return out
+
 
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
+    if ctx.lang == "go":
+        return _auth001_go(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -2969,7 +3090,7 @@ RULES = [
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
-    ("AUTH001", ("js", "py"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php"), rule_JWT001),
     ("TLS001", ("js", "py", "php"), rule_TLS001),
