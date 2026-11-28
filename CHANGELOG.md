@@ -4,6 +4,13 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
+### New rules (62 → 63)
+
+- **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
+  when `tempfile` is imported (fixes #91): the returned name is not
+  created, so a symlink race can redirect the write. `mkstemp()` and
+  `NamedTemporaryFile()` stay clean.
+
 ### New features
 
 - **JUnit XML report (`--junit`)** — test-style XML output for CI

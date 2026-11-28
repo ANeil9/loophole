@@ -1096,6 +1096,35 @@ def rule_PATH002(ctx):
     return out
 
 
+def rule_PATH003(ctx):
+    """tempfile.mktemp() returns a predictable name (race/symlink attack)."""
+    if ctx.lang != "py":
+        return []
+    imported = any(
+        re.search(r"^\s*import\s+tempfile\b", line)
+        or re.search(r"^\s*from\s+tempfile\s+import\b", line)
+        for line in ctx.lines
+    )
+    if not imported:
+        return []
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if (re.search(r"\btempfile\.mktemp\s*\(", line)
+                or re.search(r"(?<![\w.])mktemp\s*\(", line)):
+            out.append(ctx.hit(
+                "PATH003", "high",
+                "Predictable temporary file name (tempfile.mktemp)",
+                i,
+                "tempfile.mktemp() returns a name without creating the "
+                "file, so an attacker who can write to that directory can "
+                "win the race with a symlink and make the application "
+                "write through it.",
+                "Create the file atomically with tempfile.mkstemp() or "
+                "tempfile.NamedTemporaryFile(delete=False), which open "
+                "with O_EXCL."))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # RAND — insecure randomness
 # ---------------------------------------------------------------------------
@@ -2849,7 +2878,7 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 62 rules
+# Rule registry — 63 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -2873,6 +2902,7 @@ RULES = [
     ("CMD004", ("php",), rule_CMD004),
     ("PATH001", ("js", "py", "go", "php"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
+    ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),
     ("RAND002", ("py",), rule_RAND002),
     ("RAND003", ("go",), rule_RAND003),
@@ -3047,7 +3077,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 62 rules, fired or not) stays fast. Returns {} when the file
+    all 63 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
