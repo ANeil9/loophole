@@ -6,8 +6,11 @@ $id = $_GET['id']; // tainted
 $result = mysqli_query($conn, "SELECT * FROM users WHERE id = " . $id); // SQLI004
 
 echo "Hello, " . $_GET['name']; // XSS004
+echo $_SERVER['REQUEST_URI']; // XSS004: attacker-controlled request path
 ?>
 <div><?= $_COOKIE['theme'] ?></div> <!-- XSS004 short echo -->
+<form action="<?php echo $_SERVER['PHP_SELF']; ?>"></form> <!-- XSS004: PHP_SELF form action -->
+<?= $_SERVER['HTTP_USER_AGENT'] ?> <!-- XSS004 short echo -->
 <?php
 $cmd = $_POST['cmd']; // tainted
 system($cmd); // CMD004 critical (tainted)
