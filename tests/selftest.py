@@ -2300,6 +2300,87 @@ class TestSSRFHttpClients(unittest.TestCase):
                          f"only, got lines {js_lines}")
 
 
+class TestRuleExceptionDiagnostics(unittest.TestCase):
+    """A crashing rule must not kill a scan, but must not be silent
+    either: with LOOPHOLE_DEBUG set it is reported on stderr (issue #103)."""
+
+    def test_crashing_rule_reported_with_debug(self):
+        import io
+        from contextlib import redirect_stderr
+        sys.path.insert(0, ROOT)
+        import loophole
+
+        def rule_crash(ctx):
+            raise ValueError("boom")
+
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("x = 1\n")
+            path = tmp.name
+        lang = loophole.detect_lang(path)
+        entry = ("CRASH999", (lang,), rule_crash)
+        errors = getattr(loophole, "_rule_errors", [])
+        saved_errors = list(errors)
+        old_env = os.environ.get("LOOPHOLE_DEBUG")
+        loophole.RULES.append(entry)
+        os.environ["LOOPHOLE_DEBUG"] = "1"
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                loophole.scan_file(path)
+        finally:
+            loophole.RULES.remove(entry)
+            errors[:] = saved_errors  # drop the synthetic CRASH999 entry
+            if old_env is None:
+                os.environ.pop("LOOPHOLE_DEBUG", None)
+            else:
+                os.environ["LOOPHOLE_DEBUG"] = old_env
+            os.unlink(path)
+        self.assertIn("CRASH999", err.getvalue(),
+                      "no debug diagnostic for crashing rule on stderr")
+
+
+class TestCorpusNoRuleExceptions(unittest.TestCase):
+    """Every rule runs without raising over the fixture corpus and over
+    malformed input (issue #103): a crashing rule fails CI."""
+
+    MALFORMED = {
+        "empty.py": "",
+        "unterminated.js": "function (((  \r\n`open\n'never closed\n",
+        "mixed_eol.php": "<?php\r\n$x = 'a';\r$y = \"b\n\n",
+        "long_line.go": "package main\n" + "x := " + "1+" * 50000 + "1\n",
+        "unicode.ts": "const s = \"héllo 世界\";\n\t const = ;\n",
+        "nul.py": "x = 1\n\x00\x00 eval(\n",
+    }
+
+    def test_no_rule_exceptions_on_corpus_or_malformed(self):
+        import loophole
+        fixtures = os.path.join(ROOT, "tests", "fixtures")
+        paths = [os.path.join(fixtures, n)
+                 for n in sorted(os.listdir(fixtures))
+                 if os.path.isfile(os.path.join(fixtures, n))]
+        tmpdir = tempfile.mkdtemp()
+        try:
+            for name, text in self.MALFORMED.items():
+                p = os.path.join(tmpdir, name)
+                with open(p, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+                paths.append(p)
+            errors = loophole._rule_errors
+            saved = list(errors)
+            del errors[:]
+            try:
+                for p in paths:
+                    loophole.scan_file(p)
+                raised = list(errors)
+            finally:
+                errors[:] = saved
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        self.assertEqual(raised, [],
+                         f"rules raised exceptions: {raised}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
