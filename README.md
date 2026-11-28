@@ -246,7 +246,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
-| <a name="rule-xss004"></a>XSS004 | high | PHP `echo`/`<?=` of `$_GET`/`$_POST`/`$_COOKIE` |
+| <a name="rule-xss004"></a>XSS004 | high | PHP `echo`/`<?=` of `$_GET`/`$_POST`/`$_COOKIE` and `$_SERVER` (`PHP_SELF`, `REQUEST_URI`, `HTTP_REFERER`, `HTTP_USER_AGENT`) |
 | <a name="rule-cmd001"></a>CMD001 | critical | JS `child_process.exec/spawn` with dynamic command |
 | <a name="rule-cmd002"></a>CMD002 | critical | Python `os.system` / `shell=True` with dynamic command |
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
