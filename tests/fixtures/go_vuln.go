@@ -74,3 +74,13 @@ func renderBio(w http.ResponseWriter, r *http.Request) {
 	_ = template.HTML("<b>" + bio + "</b>") // XSS005 concatenation
 }
 
+// --- SRV001: Go servers with no timeouts (issue #93) ---
+func startServer() {
+	log.Fatal(http.ListenAndServe(":8080", nil)) // SRV001: bare ListenAndServe, zero timeouts
+}
+
+func startServerStruct() {
+	srv := &http.Server{Addr: ":8080"} // SRV001: Server struct with no timeout fields
+	log.Fatal(srv.ListenAndServe())
+}
+
