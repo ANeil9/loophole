@@ -2388,6 +2388,107 @@ def rule_HDR001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# SRV — Go HTTP server started with no timeouts (Slowloris)
+# ---------------------------------------------------------------------------
+
+_SRV_TIMEOUT_FIELDS = re.compile(
+    r"\b(?:ReadHeaderTimeout|ReadTimeout|WriteTimeout|IdleTimeout)\s*:")
+_SRV_LISTEN = re.compile(r"\bhttp\.ListenAndServe(?:TLS)?\s*\(")
+_SRV_STRUCT = re.compile(r"(?:&\s*)?http\.Server\s*\{")
+
+
+def _strip_go_line_comment(line):
+    """Remove a trailing // comment that sits outside string literals."""
+    in_str = False
+    in_raw = False
+    in_rune = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif in_raw:
+            if ch == "`":
+                in_raw = False
+        elif in_rune:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                in_rune = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "`":
+                in_raw = True
+            elif ch == "'":
+                in_rune = True
+            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                return line[:i]
+        i += 1
+    return line
+
+
+def _srv_struct_has_timeouts(lines, start):
+    """True when the http.Server literal starting at lines[start] sets a
+    timeout field before its closing brace."""
+    span = []
+    depth = 0
+    seen_open = False
+    for line in lines[start:]:
+        code = _strip_go_line_comment(line)
+        span.append(code)
+        for ch in code:
+            if ch == "{":
+                depth += 1
+                seen_open = True
+            elif ch == "}":
+                depth -= 1
+        if seen_open and depth == 0:
+            break
+    return _SRV_TIMEOUT_FIELDS.search("\n".join(span)) is not None
+
+
+def rule_SRV001(ctx):
+    """Go HTTP server started with no read/write timeouts (Slowloris)."""
+    lines = [_strip_go_line_comment(line) for line in ctx.lines]
+    # A server built with timeouts anywhere in the file silences the
+    # whole file, even when a bare ListenAndServe shows up elsewhere.
+    for i, line in enumerate(lines):
+        if _SRV_STRUCT.search(line) and _srv_struct_has_timeouts(lines, i):
+            return []
+    out = []
+    for i, line in enumerate(lines, 1):
+        if _SRV_LISTEN.search(line):
+            out.append(ctx.hit(
+                "SRV001", "medium",
+                "Go HTTP server with no timeouts (Slowloris)", i,
+                "http.ListenAndServe runs with zero read/write timeouts, "
+                "so a client that dribbles request headers can hold "
+                "connections forever (Slowloris, CWE-400). (Heuristic.)",
+                "Build an http.Server with ReadHeaderTimeout (and "
+                "ReadTimeout / WriteTimeout) set and call its "
+                "ListenAndServe instead."))
+    for i, line in enumerate(lines, 1):
+        if _SRV_STRUCT.search(line) \
+                and not _srv_struct_has_timeouts(lines, i - 1):
+            out.append(ctx.hit(
+                "SRV001", "medium",
+                "Go HTTP server with no timeouts (Slowloris)", i,
+                "This http.Server sets no ReadHeaderTimeout, ReadTimeout "
+                "or WriteTimeout, so a client that dribbles request "
+                "headers can hold connections forever (Slowloris, "
+                "CWE-400). (Heuristic.)",
+                "Set ReadHeaderTimeout (and ReadTimeout / WriteTimeout) "
+                "on the http.Server before serving."))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # SSTI — server-side template injection
 # ---------------------------------------------------------------------------
 
@@ -2918,7 +3019,7 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 63 rules
+# Rule registry — 64 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -2986,6 +3087,7 @@ RULES = [
     ("XXE002", ("js",), rule_XXE002),
     ("XSS005", ("js", "go"), rule_XSS005),
     ("DESER002", ("js", "py"), rule_DESER002),
+    ("SRV001", ("go",), rule_SRV001),
 ]
 
 
@@ -3117,7 +3219,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 63 rules, fired or not) stays fast. Returns {} when the file
+    all 64 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
