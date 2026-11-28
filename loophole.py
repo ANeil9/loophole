@@ -2681,7 +2681,8 @@ def rule_LDAP001(ctx):
 
 _HDR_MARKERS = re.compile(
     r"(?i)(helmet|Content-Security-Policy|X-Frame-Options|"
-    r"X-Content-Type-Options|Strict-Transport-Security|talisman)")
+    r"X-Content-Type-Options|Strict-Transport-Security|talisman|"
+    r"(?<![A-Za-z0-9_])secure\.New\s*\()")
 
 
 def rule_HDR001(ctx):
@@ -2722,6 +2723,39 @@ def rule_HDR001(ctx):
                     "X-Frame-Options, X-Content-Type-Options and HSTS — "
                     "or use flask-talisman."))
                 break
+    elif ctx.lang == "go":
+        if not re.search(r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|http\.Server\s*\{|"
+                         r"http\.HandleFunc\s*\(|(?:http|mux)\.Handle\s*\(|"
+                         r"mux\.NewRouter\s*\(|http\.NewServeMux\s*\(", text):
+            return out
+        # Report once, at the server setup line (ListenAndServe /
+        # http.Server); fall back to the first handler registration.
+        setup_re = re.compile(r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|http\.Server\s*\{")
+        reg_re = re.compile(r"http\.HandleFunc\s*\(|(?:http|mux)\.Handle\s*\(|"
+                            r"mux\.NewRouter\s*\(|http\.NewServeMux\s*\(")
+        target = None
+        for i, line in enumerate(ctx.lines, 1):
+            if setup_re.search(line):
+                target = i
+                break
+        if target is None:
+            for i, line in enumerate(ctx.lines, 1):
+                if reg_re.search(line):
+                    target = i
+                    break
+        if target is not None:
+            out.append(ctx.hit(
+                "HDR001", "medium",
+                "No security headers configured (Go net/http)", target,
+                "No Content-Security-Policy / X-Frame-Options / "
+                "X-Content-Type-Options / HSTS headers (or a headers "
+                "middleware) anywhere in the file — the Go service "
+                "misses the baseline browser protections against "
+                "clickjacking and MIME sniffing. Go sets none of "
+                "these by default. (Heuristic.)",
+                "Wrap handlers in middleware setting CSP, "
+                "X-Frame-Options, X-Content-Type-Options and HSTS — "
+                "or use github.com/unrolled/secure."))
     return out
 
 
@@ -3312,7 +3346,7 @@ RULES = [
     ("CRY005", ("js", "py", "php"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
     ("LDAP001", ("js", "py", "php"), rule_LDAP001),
-    ("HDR001", ("js", "py"), rule_HDR001),
+    ("HDR001", ("js", "py", "go"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
