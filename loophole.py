@@ -3576,6 +3576,9 @@ def skip_reason(path, max_size_kb=None):
     return None
 
 
+_rule_errors = []  # (rule_id, path) for every rule that raised this run
+
+
 def scan_file(path, config=None, max_size_kb=None):
     """Scan one file. Returns a list of Findings.
 
@@ -3601,8 +3604,15 @@ def scan_file(path, config=None, max_size_kb=None):
         if lang in langs and rule_id not in disabled:
             try:
                 findings.extend(func(ctx))
-            except Exception:
-                # a broken rule must never kill a scan
+            except Exception as exc:
+                # a broken rule must never kill a scan; the failure is
+                # counted in the JSON summary and, with LOOPHOLE_DEBUG
+                # set, reported on stderr (issue #103)
+                _rule_errors.append((rule_id, path))
+                if os.environ.get("LOOPHOLE_DEBUG"):
+                    print(f"loophole: rule {rule_id} raised "
+                          f"{type(exc).__name__}: {exc} on {path}",
+                          file=sys.stderr)
                 continue
     # user-defined custom rules from .loophole.json (issue #25):
     # one regex hit per line, exactly like a built-in regex rule, and
@@ -3941,7 +3951,8 @@ def print_annotations(findings, min_sev="medium"):
 # Output: JSON / SARIF
 # ---------------------------------------------------------------------------
 
-def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
+def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
+               rule_errors=0):
     data = {
         "tool": "loophole",
         "version": VERSION,
@@ -3954,6 +3965,7 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
     data["summary"]["ignored"] = ignored
     data["summary"]["cached"] = cached
     data["summary"]["skipped"] = skipped
+    data["summary"]["rule_errors"] = rule_errors
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return out_path
@@ -4379,6 +4391,8 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    # each CLI run counts its own rule exceptions (issue #103)
+    _rule_errors.clear()
 
     if args.command == "scan" and args.explain:
         return explain_rule(args.explain)
@@ -4449,7 +4463,7 @@ def main(argv=None):
 
     if args.json_out:
         write_json(findings, args.json_out, ignored, cached=cached,
-                   skipped=skipped)
+                   skipped=skipped, rule_errors=len(_rule_errors))
         print(f"JSON report: {args.json_out}")
     if args.sarif_out:
         write_sarif(findings, args.sarif_out,
