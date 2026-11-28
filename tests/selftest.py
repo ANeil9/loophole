@@ -1768,6 +1768,60 @@ class TestScanTargetValidation(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class TestSSRFHttpClients(unittest.TestCase):
+    """SSRF001 must cover httpx (Python) and https/http.get (Node)."""
+
+    PY_SAMPLE = (
+        "import httpx\n"
+        "from flask import request\n"
+        "\n"
+        "@app.route('/tainted')\n"
+        "def tainted():\n"
+        "    url = request.args.get('url')\n"
+        "    return httpx.get(url).text\n"  # loophole: skip=SSRF001
+        "\n"
+        "@app.route('/literal')\n"
+        "def literal():\n"
+        "    return httpx.get('https://example.com/status').text\n"
+    )
+
+    JS_SAMPLE = (
+        "const https = require('https');\n"
+        "const http = require('http');\n"
+        "app.get('/tainted', (req, res) => {\n"
+        "  const target = req.query.url;\n"
+        "  https.get(target, (r) => r.pipe(res));\n"
+        "  http.get(target, (r) => r.pipe(res));\n"
+        "});\n"
+        "app.get('/literal', (req, res) => {\n"
+        "  https.get('https://example.com/status', (r) => r.pipe(res));\n"
+        "  http.get('http://example.com/status', (r) => r.pipe(res));\n"
+        "});\n"
+    )
+
+    def _ssrf_lines(self, sample, suffix):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "sample" + suffix)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(sample)
+            _, findings = scan(path)
+            return sorted(f["line"] for f in findings
+                          if f["rule_id"] == "SSRF001")
+        finally:
+            shutil.rmtree(d)
+
+    def test_httpx_and_node_http_get_flagged_only_when_dynamic(self):
+        py_lines = self._ssrf_lines(self.PY_SAMPLE, ".py")
+        js_lines = self._ssrf_lines(self.JS_SAMPLE, ".js")
+        self.assertEqual(py_lines, [7],
+                         f"httpx.get(tainted) must fire on line 7 only, "
+                         f"got lines {py_lines}")
+        self.assertEqual(js_lines, [5, 6],
+                         f"https/http.get(tainted) must fire on lines 5-6 "
+                         f"only, got lines {js_lines}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

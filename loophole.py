@@ -1384,8 +1384,10 @@ def rule_SSRF001(ctx):
     """Outbound request to a user-influenced URL."""
     sinks = {
         "js": [r"(?<![\w.])fetch\s*\(", r"axios\.(get|post|request)\s*\(",
-               r"request\s*\(\s*['\"]?https?"],
+               r"request\s*\(\s*['\"]?https?",
+               r"(?<![\w.])https?\.(get|request)\s*\("],
         "py": [r"requests\.(get|post|put|delete|request)\s*\(",
+               r"httpx\.(get|post|put|delete|request|stream)\s*\(",
                r"urllib\.request\.urlopen\s*\("],
         "go": [r"http\.Get\s*\(", r"http\.Post\s*\(",
                r"http\.NewRequest\s*\("],
