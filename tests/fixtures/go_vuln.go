@@ -86,3 +86,10 @@ func goAuthRoutes(r *gin.Engine, mux *mux.Router) {
 	})
 }
 
+
+// --- HDR001: HTTP server with handlers but no security headers ---
+func main() {
+	http.HandleFunc("/user", handle)
+	http.HandleFunc("/bio", renderBio)
+	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
+}

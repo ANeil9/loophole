@@ -7,7 +7,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"fmt"
 	"html/template"
+	"log"
 	"math/big"
 	"net/http"
 	"os/exec"
@@ -90,3 +92,21 @@ func goAuthRoutesClean(r *gin.Engine, mux *mux.Router) {
 	})
 }
 
+
+// --- HDR001-safe: baseline headers set in middleware, then served ---
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func serveSecure() {
+	http.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	})
+	log.Fatal(http.ListenAndServe(":8080", securityHeaders(http.DefaultServeMux)))
+}
