@@ -674,9 +674,9 @@ class TestFixtures(unittest.TestCase):
                 "fixture did not trigger SEC001 as expected")
             orig_scan_file = loophole.scan_file
 
-            def double_emit(path, config=None):
+            def double_emit(path, config=None, max_size_kb=None):
                 # Simulate a rule double-emitting the same finding.
-                return orig_scan_file(path, config) * 2
+                return orig_scan_file(path, config, max_size_kb) * 2
 
             loophole.scan_file = double_emit
             try:
@@ -714,6 +714,38 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(
                 [r["ruleId"] for r in results].count("SEC001"), 1,
                 "SARIF report repeated the finding")
+
+    def test_skip_binary_and_oversized_files(self):
+        """Issue #49: binary files and files over --max-size are
+        skipped, counted in summary.skipped, and yield no findings,
+        while files under the default cap are still scanned."""
+        # Built at runtime so this test file itself carries no
+        # literal secret for the scanner to flag.
+        secret = 'API_KEY = "' + "sk-live-" + "abcdef1234567890" + '"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "binary.py"), "wb") as fh:
+                # NUL bytes plus a line that would otherwise be
+                # flagged (SEC001) — must yield no findings.
+                fh.write(b"\x00\x01\x02binary\x00data\n")
+                fh.write(secret.encode())
+            with open(os.path.join(tmp, "big.py"), "w") as fh:
+                fh.write(secret * 200)
+            # With a 1 KB cap both files are skipped.
+            proc, data = run_scan_full(tmp, "--max-size", "1")
+            self.assertEqual(proc.returncode, 0,
+                             proc.stdout + proc.stderr)
+            self.assertEqual(data["findings"], [])
+            self.assertEqual(data["summary"]["skipped"], 2)
+            self.assertEqual(data["summary"]["ignored"], 0)
+            self.assertIn("2 file(s) skipped (binary or oversized)",
+                          proc.stdout)
+            # With the default cap only the binary file is skipped;
+            # the oversized-under-default file is scanned and flagged.
+            code, data = scan_json(tmp)
+            self.assertEqual(code, 1,
+                             "SEC001 must be flagged when scanned")
+            self.assertTrue(data["findings"])
+            self.assertEqual(data["summary"]["skipped"], 1)
 
     def test_deser001_php_taint(self):
         """DESER001 (PHP): unserialize() is high + tainted on user input,
