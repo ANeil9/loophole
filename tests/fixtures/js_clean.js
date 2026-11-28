@@ -87,3 +87,9 @@ console.log('server started'); // LOG001-safe: no sensitive values
 // Static code construction — plain literals, must NOT flag (EVAL002/XSS002-safe)
 const staticFn = new Function('return 1 + 1');
 document.write('<p>hello</p>');
+
+
+// setTimeout with a function reference / arrow function — normal usage, must NOT flag (EVAL002-safe)
+function tick() {}
+setTimeout(() => tick(), 10);
+setTimeout(tick, 10);

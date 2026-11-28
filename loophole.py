@@ -1319,6 +1319,46 @@ def rule_EVAL002(ctx):
             "execution risk class as eval().",
             "Refactor to static functions or a lookup table.",
             taint=_taint_note(taint_var, taint_src, "new Function()")))
+    if ctx.lang in ("js", "ts"):
+        # Issue #87: setTimeout / setInterval with a string first argument
+        # compile it as code, exactly like eval. A function reference or
+        # arrow function is the normal modern usage and must stay silent.
+        for name in ("setTimeout", "setInterval"):
+            for i, line in enumerate(ctx.lines, 1):
+                m = re.search(r"\b" + name + r"\s*\(", line)
+                if not m:
+                    continue
+                args = call_args(line, r"\b" + name)
+                if args is None:
+                    continue
+                first = _first_arg(args)
+                if first is None:
+                    continue
+                f = first.strip()
+                if not f:
+                    continue
+                if f.startswith("function") or "=>" in f:
+                    continue  # arrow / function expression: safe
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", f):
+                    continue  # plain function reference, e.g. setTimeout(tick, 10)
+                taint_var, taint_src = ctx.flow(first)
+                dynamic = (
+                    taint_var is not None or taint_src is not None
+                    or re.search(r"\+\s*['\"]|['\"]\s*\+|\$\{|%s", f) is not None
+                    or (("." in f or "[" in f) and re.search(r"[A-Za-z_$]", f) is not None)
+                )
+                if not dynamic and is_string_literal(f):
+                    inner = f.strip()[1:-1]
+                    dynamic = re.search(r"[();=]|\breturn\b", inner) is not None
+                if not dynamic:
+                    continue
+                out.append(ctx.hit(
+                    "EVAL002", "high", name + "() with string / dynamic code", i,
+                    name + "() compiles a string first argument as code — "
+                    "same arbitrary-code-execution risk class as eval().",
+                    "Pass a function reference or arrow function instead of "
+                    "a string.",
+                    taint=_taint_note(taint_var, taint_src, name + "()")))
     return out
 
 
