@@ -20,6 +20,8 @@ eval($expr); // EVAL001 critical
 
 $pw = $_POST['password'];
 $hash = md5($_POST['password']); // CRY001
+$hash_sha1 = sha1($_POST['password']); // CRY002
+$password = "s3cr3t-p@ssw0rd-2024"; // SEC002
 
 $url = $_POST['webhook']; // tainted
 $ch = curl_init($url); // SSRF001 (tainted)
