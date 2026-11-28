@@ -426,6 +426,10 @@ legacy.py
 - `*` and `?` globs match a path component (`*.min.js`) or, when the
   pattern contains a `/`, the path relative to the scanned root
   (`generated/*`).
+- `!pattern` negates: a file matching a `!` pattern is scanned again
+  unless a later pattern ignores it — the last matching pattern wins.
+  So `generated/` plus `!generated/keep.py` skips the directory
+  except for `keep.py`.
 - Blank lines and `#` comments are ignored.
 
 Ignored files are skipped during the walk exactly like excluded

@@ -960,6 +960,54 @@ class TestFixtures(unittest.TestCase):
                     f"{name} findings did not return after removing "
                     f".loopholeignore")
 
+    def test_loopholeignore_negation(self):
+        """Issue #45: a '!pattern' line in .loopholeignore re-includes
+        a file inside an ignored directory — the last matching pattern
+        wins — while the rest of the directory stays ignored and
+        counted; a later ignore pattern can re-ignore the file."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "generated"))
+            with open(os.path.join(d, "generated", "gen.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(d, "generated", "keep.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+                fh.write("generated/\n!generated/keep.py\n")
+            code, findings = scan(d)
+            paths = {f["path"] for f in findings}
+            self.assertTrue(
+                any(p.endswith(os.path.join("generated", "keep.py"))
+                    for p in paths),
+                "negated generated/keep.py was not scanned")
+            self.assertTrue(
+                any(p.endswith("app.py") for p in paths),
+                "app.py findings missing under negation")
+            self.assertFalse(
+                any(p.endswith(os.path.join("generated", "gen.py"))
+                    for p in paths),
+                "generated/gen.py should stay ignored")
+            self.assertEqual(code, 1)
+
+            code, data = scan_json(d)
+            self.assertEqual(data["summary"]["ignored"], 1,
+                             "JSON summary should count only "
+                             "generated/gen.py as ignored")
+
+            # last matching pattern wins: a later ignore pattern for
+            # keep.py re-ignores it
+            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+                fh.write("generated/\n!generated/keep.py\n"
+                         "generated/keep.py\n")
+            code, findings = scan(d)
+            paths = {f["path"] for f in findings}
+            self.assertFalse(
+                any("keep.py" in p for p in paths),
+                "keep.py should be ignored again when a later "
+                "pattern re-ignores it")
+
     def test_severity_validation(self):
         """An unsupported --severity fails fast with a clean CLI error
         (no traceback), and a bad severity level in .loophole.json is
