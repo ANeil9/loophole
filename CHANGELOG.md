@@ -4,12 +4,17 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 63)
+### New rules (62 → 64)
 
 - **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
   when `tempfile` is imported (fixes #91): the returned name is not
   created, so a symlink race can redirect the write. `mkstemp()` and
   `NamedTemporaryFile()` stay clean.
+
+- **REDOS002 (JavaScript)** — flags `new RegExp()` built from user input
+  (fixes #92): a tainted, concatenated, or interpolated pattern hands the
+  attacker control of the regex — ReDoS and pattern injection. Literal
+  patterns and `escapeRegExp()`-wrapped constructions stay clean.
 
 ### New features
 
