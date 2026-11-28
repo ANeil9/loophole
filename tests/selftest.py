@@ -1200,11 +1200,16 @@ class TestFixtures(unittest.TestCase):
             os.unlink(base)
 
     def test_baseline_path_spellings(self):
-        """Issue #69: a baseline written under one spelling of the scan
-        root (absolute) must suppress the same findings under another
-        spelling (relative to the working directory)."""
-        abs_root = os.path.abspath(FIX)
-        rel_root = os.path.relpath(FIX, ROOT)
+        """Issue #69: equivalent root spellings suppress known findings,
+        while a finding added after baseline creation remains visible."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        temp_root = tempfile.TemporaryDirectory(dir=ROOT)
+        proj = os.path.join(temp_root.name, "proj")
+        os.mkdir(proj)
+        with open(os.path.join(proj, "known.py"), "w") as fh:
+            fh.write(vuln)
+        abs_root = os.path.abspath(proj)
+        rel_root = os.path.relpath(proj, ROOT)
         with tempfile.NamedTemporaryFile(suffix=".json",
                                          delete=False) as tmp:
             base = tmp.name
@@ -1218,13 +1223,22 @@ class TestFixtures(unittest.TestCase):
                 data = json.load(fh)
             self.assertTrue(data["entries"],
                             "baseline file has no entries")
-            code, findings = scan(rel_root, "--baseline", base)
-            self.assertEqual(findings, [],
-                             "baseline written under one path spelling "
-                             "did not suppress findings under another")
-            self.assertEqual(code, 0)
+            self.assertTrue(data["entries"][0]["path"].endswith(
+                os.path.join("proj", "known.py")))
+            self.assertEqual(data["entries"][0]["normalized_path"],
+                             "known.py")
+            with open(os.path.join(proj, "new.py"), "w") as fh:
+                fh.write(vuln)
+            code, findings = scan(os.path.join(".", rel_root),
+                                  "--baseline", base)
+            self.assertEqual(len(findings), 1,
+                             "baseline must suppress only known findings")
+            self.assertTrue(findings[0]["path"].endswith("new.py"),
+                            "finding added after baseline was not retained")
+            self.assertEqual(code, 1)
         finally:
             os.unlink(base)
+            temp_root.cleanup()
 
     def test_baseline_single_file_root(self):
         """A scan root that is a single file keeps its filename in the
@@ -1471,6 +1485,17 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(findings, [],
                              "extra baseline keys broke suppression")
             self.assertEqual(code, 0)
+
+            data["format"] = 3
+            with open(base, "w") as fh:
+                json.dump(data, fh)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("unsupported baseline format 3", proc.stderr)
+            self.assertNotIn("older loophole", proc.stderr)
         finally:
             os.unlink(base)
 

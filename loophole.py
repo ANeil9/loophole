@@ -4224,21 +4224,30 @@ def _baseline_path(path, root):
     return rel.replace(os.sep, "/")
 
 
+def _baseline_root(roots):
+    """Return a stable common root for a one- or multi-path scan."""
+    roots = [os.path.abspath(root) for root in roots]
+    try:
+        return os.path.commonpath(roots)
+    except ValueError:  # roots on different drives (Windows)
+        raise ValueError("a baseline cannot span scan roots on different "
+                         "drives")
+
+
 def _baseline_key(f, root=None):
     # snippet (not just line) so a finding survives small line shifts
     path = _baseline_path(f.path, root) if root is not None else f.path
     return (f.rule_id, path, f.snippet)
 
 
-def write_baseline(findings, out_path, root=None):
+def write_baseline(findings, out_path, root):
     data = {
         "tool": "loophole",
         "version": VERSION,
         "format": _BASELINE_FORMAT,
         "entries": [
-            {"rule_id": f.rule_id,
-             "path": _baseline_path(f.path, root) if root is not None
-             else f.path,
+            {"rule_id": f.rule_id, "path": f.path,
+             "normalized_path": _baseline_path(f.path, root),
              "line": f.line, "snippet": f.snippet}
             for f in findings
         ],
@@ -4256,10 +4265,16 @@ def load_baseline(path):
     reject them instead."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
-    if data.get("format") != _BASELINE_FORMAT:
-        raise ValueError("written by an older loophole (baseline format "
-                         "1); regenerate it with --write-baseline")
-    return {(e["rule_id"], e["path"], e["snippet"])
+    baseline_format = data.get("format", 1)
+    if baseline_format == 1:
+        raise ValueError("baseline format 1 uses legacy paths; regenerate "
+                         "it with --write-baseline")
+    if baseline_format != _BASELINE_FORMAT:
+        raise ValueError("unsupported baseline format %r (this version "
+                         "supports format %d)" %
+                         (baseline_format, _BASELINE_FORMAT))
+    return {(e["rule_id"], e.get("normalized_path", e["path"]),
+             e["snippet"])
             for e in data.get("entries", [])}
 
 
@@ -4447,7 +4462,14 @@ def main(argv=None):
               f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
-        write_baseline(findings, args.write_baseline, args.path)
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot write baseline: {exc}",
+                  file=sys.stderr)
+            return 2
+        write_baseline(findings, args.write_baseline, baseline_root)
         print(f"Baseline written: {args.write_baseline} "
               f"({len(findings)} findings recorded)")
         return 0
@@ -4458,8 +4480,15 @@ def main(argv=None):
             print(f"loophole: cannot read baseline {args.baseline}: "
                   f"{exc}", file=sys.stderr)
             return 2
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot read baseline: {exc}",
+                  file=sys.stderr)
+            return 2
         findings = [f for f in findings
-                    if _baseline_key(f, args.path) not in known]
+                    if _baseline_key(f, baseline_root) not in known]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
