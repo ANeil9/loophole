@@ -39,6 +39,9 @@ noisy output. Loophole sits in the middle:
 # scan a directory or file
 python3 loophole.py scan ./src
 
+# scan several paths in one invocation — one merged report, one exit code
+python3 loophole.py scan ./src ./tools extra.py
+
 # JSON report for tooling
 python3 loophole.py scan ./src --json report.json
 
@@ -79,6 +82,14 @@ python3 loophole.py scan ./src --severity critical --exclude 'tests/*'
 
 Exit code is **1** when any critical/high finding exists (CI-friendly),
 **0** otherwise.
+
+When several paths are given, each root is scanned with its own
+`.loophole.json` and `.loopholeignore`, and all findings are merged into
+the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
+baseline / exit code). A file reachable through two of the paths is
+reported once: it is scanned under each path's own config, so the
+result is the union of the separate runs regardless of path order, and
+ignored-file tallies sum across roots.
 
 ## Docker
 
@@ -181,8 +192,8 @@ The hook scans every staged JavaScript, TypeScript, Python, Go and PHP
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
-repository via a small wrapper script, because `loophole scan` takes a
-single path per invocation.
+repository via a small wrapper script, because `loophole scan` is not
+yet installed as a console entry point.
 
 ## Shell completions
 

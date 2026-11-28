@@ -20,6 +20,14 @@ All notable changes to Loophole are documented here.
   built-in ones, `--rules` lists them marked `(custom)`, and `disable`
   silences them. An invalid entry warns on stderr naming the problem
   and is skipped — the scan never dies because of its config.
+- **Multiple scan paths in one invocation (`loophole scan src/ tools/
+  extra.py`)** — one merged report and one exit code (fixes #47): each
+  root keeps its own `.loophole.json` / `.loopholeignore`, a file
+  reachable through two paths is scanned and reported once, ignored
+  tallies sum across roots, and `--cache` stays warm across roots.
+  Single-path scans are byte-identical to before. The pre-commit hook
+  now passes all staged files to a single scan instead of scanning
+  each file in turn.
 - **JUnit XML report (`--junit`)** — test-style XML output for CI
   dashboards (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
   `<testsuite>` per scan, one `<testcase>` per finding.
