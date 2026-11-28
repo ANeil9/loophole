@@ -395,7 +395,18 @@ at any file) to tune the scan per project:
 {
   "exclude": ["generated", "fixtures"],
   "disable": ["HDR001"],
-  "severity": { "SEC001": "medium", "LOG001": "critical" }
+  "severity": { "SEC001": "medium", "LOG001": "critical" },
+  "custom_rules": [
+    {
+      "id": "ACME001",
+      "severity": "high",
+      "languages": ["py", "js"],
+      "pattern": "acme_(exec|eval)\\s*\\(",
+      "title": "Banned acme exec helper",
+      "why": "acme_exec runs its argument as code.",
+      "fix": "Use the safe acme.run() helper instead."
+    }
+  ]
 }
 ```
 
@@ -404,6 +415,13 @@ at any file) to tune the scan per project:
 - `disable` — rule ids that never run for this project.
 - `severity` — per-rule severity overrides (`critical`, `high`,
   `medium`); they affect the report order and the exit code.
+- `custom_rules` — your own regex rules: each entry needs an `id`
+  (uppercase letters/digits, e.g. `ACME001`), a `pattern` (regex),
+  and a `severity`; `languages` (default: all), `title`, `why` and
+  `fix` are optional. Custom findings flow through every output
+  (text, JSON, SARIF, HTML, baseline) like built-in ones, and
+  `--rules` lists them marked `(custom)`. An invalid entry prints a
+  warning naming the problem and is skipped — the scan continues.
 
 A broken config file prints a warning and is ignored — a scan never
 dies because of its config.
