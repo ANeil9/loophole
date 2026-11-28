@@ -75,3 +75,18 @@ func renderStatic() {
 	_ = template.HTML(`<i>fixed markup</i>`)
 }
 
+// --- AUTH001-safe: Go routes protected by auth middleware ---
+func goAuthRoutesClean(r *gin.Engine, mux *mux.Router) {
+	admin := r.Group("/admin", AuthMiddleware())
+	admin.GET("/users", listUsers) // AUTH001-safe: group carries auth
+	r.GET("/admin/users", AuthMiddleware(), listUsers) // AUTH001-safe: inline middleware
+	r.GET("/public/info", infoHandler) // AUTH001-safe: not a sensitive path
+	secure := mux.PathPrefix("/admin").Subrouter()
+	secure.Use(AuthMiddleware)
+	secure.HandleFunc("/panel", panelHandler) // AUTH001-safe: subrouter has auth
+	r.Route("/settings", func(r chi.Router) {
+		r.Use(AuthMiddleware)
+		r.Get("/profile", getProfile) // AUTH001-safe: block has auth middleware
+	})
+}
+
