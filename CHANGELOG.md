@@ -13,6 +13,13 @@ All notable changes to Loophole are documented here.
 
 ### New features
 
+- **User-defined custom rules in `.loophole.json` (fixes #25)** —
+  a `custom_rules` array adds your own regex rules (`id`, `severity`,
+  `languages`, `pattern`, `title`, `why`, `fix`): custom findings
+  flow through every output (text, JSON, SARIF, HTML, baseline) like
+  built-in ones, `--rules` lists them marked `(custom)`, and `disable`
+  silences them. An invalid entry warns on stderr naming the problem
+  and is skipped — the scan never dies because of its config.
 - **JUnit XML report (`--junit`)** — test-style XML output for CI
   dashboards (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
   `<testsuite>` per scan, one `<testcase>` per finding.
