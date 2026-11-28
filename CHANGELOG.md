@@ -4,7 +4,13 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 63)
+### New rules (62 → 64)
+
+- **SRV001 (Go)** — flags a Go HTTP server started with no read/write
+  timeouts (fixes #93): bare `http.ListenAndServe` / `ListenAndServeTLS`
+  calls, and `http.Server` structs that set no timeout field, are flagged
+  medium (Slowloris, CWE-400). A server built with `ReadHeaderTimeout`
+  (or `ReadTimeout` / `WriteTimeout`) stays silent.
 
 - **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
   when `tempfile` is imported (fixes #91): the returned name is not
