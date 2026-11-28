@@ -924,6 +924,112 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(code, 0,
                              "only-medium findings should exit 0")
 
+    def test_custom_rules(self):
+        """Issue #25: a `custom_rules` entry in .loophole.json fires on
+        its pattern, flows through JSON, SARIF and --rules, honors
+        `disable`, and stays silent on the safe counterpart."""
+        cfg = {"custom_rules": [{
+            "id": "ACME001", "severity": "high",
+            "languages": ["py", "js"],
+            "pattern": r"acme_(exec|eval)\s*\(",
+            "title": "Banned acme exec helper",
+            "why": "acme_exec runs its argument as code.",
+            "fix": "Use the safe acme.run() helper instead."}]}
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
+                        os.path.join(d, "app.py"))
+            shutil.copy(os.path.join(FIX, "custom_rule_clean.py"),
+                        os.path.join(d, "clean.py"))
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            code, findings = scan(d)
+            acme = [f for f in findings if f["rule_id"] == "ACME001"]
+            self.assertEqual(len(acme), 1,
+                             f"ACME001 should fire once: {findings}")
+            self.assertEqual(acme[0]["severity"], "high")
+            self.assertEqual(acme[0]["title"],
+                             "Banned acme exec helper")
+            self.assertTrue(acme[0]["path"].endswith("app.py"))
+            self.assertEqual(code, 1,
+                             "a high custom finding should exit 1")
+            # --rules lists it, marked as custom
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--rules", d],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("ACME001", proc.stdout)
+            self.assertIn("(custom)", proc.stdout)
+            # SARIF carries the custom rule card and the result
+            _, sarif = scan_sarif(d)
+            driver = sarif["runs"][0]["tool"]["driver"]
+            card = [r for r in driver["rules"] if r["id"] == "ACME001"]
+            self.assertEqual(len(card), 1,
+                             "SARIF should carry one ACME001 rule card")
+            self.assertTrue(card[0]["properties"]["custom"])
+            self.assertEqual(
+                [r["ruleId"] for r in sarif["runs"][0]["results"]],
+                ["ACME001"])
+            # `disable` silences a custom rule like a built-in one
+            cfg["disable"] = ["ACME001"]
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            code, findings = scan(d)
+            self.assertNotIn("ACME001", rule_ids(findings),
+                             "config disable did not apply to ACME001")
+            self.assertEqual(code, 0)
+
+    def test_custom_rules_malformed(self):
+        """Issue #25: a malformed custom_rules entry warns on stderr
+        and is skipped — the scan continues, the valid rule still
+        fires, and no traceback is printed."""
+        cfg = {"custom_rules": [
+            {"id": "ACME001", "severity": "high", "languages": ["py"],
+             "pattern": r"acme_exec\s*\(",
+             "title": "Banned acme exec helper",
+             "why": "Runs its argument as code.",
+             "fix": "Use acme.run()."},
+            {"id": "ACME001", "severity": "high", "languages": ["py"],
+             "pattern": r"acme_exec\s*\(", "title": "dup",
+             "why": "x", "fix": "x"},
+            {"id": "bad-lower", "severity": "high",
+             "languages": ["py"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADPAT", "severity": "high", "languages": ["py"],
+             "pattern": "(", "title": "x", "why": "x", "fix": "x"},
+            {"id": "SEC001", "severity": "high", "languages": ["py"],
+             "pattern": "x", "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADSEV", "severity": "extreme",
+             "languages": ["py"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADLANG", "severity": "high",
+             "languages": ["ruby"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            "not an object",
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
+                        os.path.join(d, "app.py"))
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            proc, data = run_scan_full(d)
+            self.assertIsNotNone(
+                data, "malformed custom rules stopped the JSON report")
+            self.assertNotIn("Traceback", proc.stderr,
+                             "malformed custom rules crashed the scan")
+            self.assertIn("warning", proc.stderr,
+                          "malformed custom rules did not warn")
+            for needle in ("duplicate id", "bad-lower", "BADPAT",
+                           "SEC001", "BADSEV", "BADLANG",
+                           "expected an object"):
+                self.assertIn(needle, proc.stderr,
+                              f"warning did not name {needle!r}")
+            self.assertIn("ACME001", rule_ids(data["findings"]),
+                          "the valid custom rule stopped firing")
+            self.assertEqual(
+                len([f for f in data["findings"]
+                     if f["rule_id"] == "ACME001"]), 1,
+                "the duplicate ACME001 entry fired a second finding")
+
     def test_loopholeignore(self):
         """A .loopholeignore in the scanned root skips matching files
         (name match, glob match, directory prefix); comments and blank

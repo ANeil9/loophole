@@ -3266,9 +3266,105 @@ def _suppressed(line, rule_id):
 # Config file (.loophole.json)
 # ---------------------------------------------------------------------------
 
+# Custom rule ids: uppercase, start with a letter (e.g. ACME001).
+_CUSTOM_ID_RE = re.compile(r"[A-Z][A-Z0-9_]+$")
+
+
+def _load_custom_rules(data, path):
+    """Validate the `custom_rules` array from a config dict (issue #25).
+
+    Returns a list of rule dicts {id, severity, languages, pattern
+    (compiled), title, why, fix}. An invalid entry warns on stderr and
+    is skipped — a broken custom rule must never kill a scan.
+    """
+    raw = data.get("custom_rules")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        print(f"loophole: warning: config {path}: ignoring invalid "
+              f"custom_rules {raw!r} (expected a list)", file=sys.stderr)
+        return []
+    known = {r for r, _, _ in RULES}
+    langs = sorted(set(LANG_BY_EXT.values()))
+    rules = []
+    seen = set()
+    for i, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            print(f"loophole: warning: config {path}: ignoring invalid "
+                  f"custom rule #{i} {entry!r} (expected an object)",
+                  file=sys.stderr)
+            continue
+        rid = entry.get("id")
+        if not isinstance(rid, str) or not _CUSTOM_ID_RE.match(
+                rid.strip().upper()):
+            print(f"loophole: warning: config {path}: ignoring custom "
+                  f"rule #{i}: invalid id {rid!r} (use uppercase "
+                  f"letters/digits, e.g. ACME001)", file=sys.stderr)
+            continue
+        rid = rid.strip().upper()
+        label = f"custom rule {rid}"
+        if rid in known:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: id collides with a built-in rule",
+                  file=sys.stderr)
+            continue
+        if rid in seen:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: duplicate id", file=sys.stderr)
+            continue
+        severity = entry.get("severity", "medium")
+        if not isinstance(severity, str) \
+                or severity.strip().lower() not in SEV_ORDER:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid severity {severity!r} (choose "
+                  f"from critical, high, medium)", file=sys.stderr)
+            continue
+        severity = severity.strip().lower()
+        entry_langs = entry.get("languages")
+        if entry_langs is None:
+            entry_langs = langs
+        elif not isinstance(entry_langs, list) or not entry_langs \
+                or any(not isinstance(x, str)
+                       or x.strip().lower() not in langs
+                       for x in entry_langs):
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid languages {entry_langs!r} "
+                  f"(choose from {', '.join(langs)})", file=sys.stderr)
+            continue
+        else:
+            entry_langs = [x.strip().lower() for x in entry_langs]
+        pattern = entry.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: missing or invalid 'pattern'",
+                  file=sys.stderr)
+            continue
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid regex {pattern!r}: {exc}",
+                  file=sys.stderr)
+            continue
+        title = entry.get("title", rid)
+        why = entry.get("why", "")
+        fix = entry.get("fix", "")
+        if not isinstance(title, str) or not isinstance(why, str) \
+                or not isinstance(fix, str):
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: 'title', 'why' and 'fix' must be strings",
+                  file=sys.stderr)
+            continue
+        seen.add(rid)
+        rules.append({"id": rid, "severity": severity,
+                      "languages": entry_langs, "pattern": compiled,
+                      "title": title, "why": why, "fix": fix})
+    return rules
+
+
 def load_config(explicit_path, root):
     """Load scan config: {"exclude": [...], "disable": [rule ids],
-    "severity": {rule id: level}}.
+    "severity": {rule id: level}, "custom_rules": [...]}.
 
     --config wins; otherwise a .loophole.json in the scanned root (or
     the scanned file's directory) is picked up automatically. A broken
@@ -3294,7 +3390,8 @@ def load_config(explicit_path, root):
         print(f"loophole: warning: config {path} is not a JSON object",
               file=sys.stderr)
         return {}
-    cfg = {"exclude": [], "disable": set(), "severity": {}}
+    cfg = {"exclude": [], "disable": set(), "severity": {},
+           "custom_rules": []}
     if "exclude" in data and not isinstance(data["exclude"], list):
         print(f"loophole: warning: config {path}: ignoring invalid "
               f"exclude {data['exclude']!r} (expected a list)",
@@ -3326,6 +3423,7 @@ def load_config(explicit_path, root):
                       f"invalid severity {level!r} for rule "
                       f"{rule} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
+    cfg["custom_rules"] = _load_custom_rules(data, path)
     return cfg
 
 
@@ -3506,6 +3604,14 @@ def scan_file(path, config=None, max_size_kb=None):
             except Exception:
                 # a broken rule must never kill a scan
                 continue
+    # user-defined custom rules from .loophole.json (issue #25):
+    # one regex hit per line, exactly like a built-in regex rule, and
+    # honoring `disable` plus the severity overrides below.
+    for rule in (config.get("custom_rules", ()) if config else ()):
+        if lang in rule["languages"] and rule["id"] not in disabled:
+            findings.extend(regex_rule(
+                ctx, rule["id"], rule["severity"], rule["title"],
+                {lang: [rule["pattern"]]}, rule["why"], rule["fix"]))
     # config severity overrides (before sorting / suppression)
     for f in findings:
         if f.rule_id in overrides:
@@ -3856,7 +3962,7 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
 _SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning"}
 
 
-def write_sarif(findings, out_path):
+def write_sarif(findings, out_path, custom_rules=None):
     """SARIF 2.1.0 report.
 
     The `rules` array carries full metadata for EVERY rule in RULES —
@@ -3867,7 +3973,8 @@ def write_sarif(findings, out_path):
     own literals via _load_all_rule_meta(). Multi-variant rules (e.g.
     DESER001, XSS005) use their first variant for the rule card; each
     individual result still carries its own variant's title and fix
-    in its message text.
+    in its message text. Custom rules from .loophole.json (issue #25)
+    get a rule card too, marked with "custom": true.
     """
     meta = _load_all_rule_meta()
     rules = []
@@ -3888,6 +3995,19 @@ def write_sarif(findings, out_path):
             # bare stub (with its doc link) rather than dropping it.
             entry["name"] = rid
             entry["shortDescription"] = {"text": rid}
+        rules.append(entry)
+    for rule in custom_rules or []:
+        entry = {"id": rule["id"], "helpUri": rule_help_uri(rule["id"]),
+                 "name": rule["title"],
+                 "shortDescription": {"text": rule["title"]},
+                 "defaultConfiguration": {
+                     "level": _SARIF_LEVEL[rule["severity"]]},
+                 "properties": {"severity": rule["severity"],
+                                "custom": True}}
+        if rule["why"]:
+            entry["fullDescription"] = {"text": rule["why"]}
+        if rule["fix"]:
+            entry["help"] = {"text": rule["fix"]}
         rules.append(entry)
     level = _SARIF_LEVEL
     results = [{
@@ -4264,8 +4384,13 @@ def main(argv=None):
         return explain_rule(args.explain)
 
     if args.command == "scan" and args.rules:
+        rules_config = load_config(args.config,
+                                   args.path if args.path else ".")
         for rid, langs, _fn in RULES:
             print(f"{rid:10} {','.join(langs)}")
+        for rule in rules_config.get("custom_rules", []):
+            print(f"{rule['id']:10} {','.join(rule['languages'])} "
+                  f"(custom)")
         print(f"\n{len(RULES)} rules total.")
         return 0
 
@@ -4327,7 +4452,8 @@ def main(argv=None):
                    skipped=skipped)
         print(f"JSON report: {args.json_out}")
     if args.sarif_out:
-        write_sarif(findings, args.sarif_out)
+        write_sarif(findings, args.sarif_out,
+                    config.get("custom_rules", []))
         print(f"SARIF report: {args.sarif_out}")
     if args.html_out:
         write_html(findings, args.html_out)
