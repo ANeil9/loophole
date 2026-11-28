@@ -16,6 +16,9 @@ import (
 
 var db *sql.DB
 
+const apiKey = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1" // SEC001
+const password = "s3cr3t-p@ssw0rd-2024" // SEC002
+
 func getUser(name string) {
 	q := fmt.Sprintf("SELECT * FROM users WHERE name = '%s'", name) // SQLI003
 	db.Query(q)

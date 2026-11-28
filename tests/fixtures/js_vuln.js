@@ -4,6 +4,7 @@ const { exec } = require('child_process');
 const jwt = require('jsonwebtoken');
 
 const API_KEY = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1"; // SEC001
+const password = "s3cr3t-p@ssw0rd-2024"; // SEC002
 const app = express();
 
 app.get('/search', (req, res) => {
@@ -111,6 +112,10 @@ const tlsOpts = { minVersion: 'TLSv1.1' }; // TLS002
 
 const crypto2 = require('crypto');
 const ecbCipher = crypto2.createCipheriv('aes-256-ecb', key, null); // CRY005
+
+function hashPassword(password) {
+  return crypto2.createHash('md5').update(password).digest('hex'); // CRY001 password hash
+}
 
 const ldapClient = require('ldapjs').createClient({ url: 'ldap://dc' });
 app.post('/directory', (req, res) => {

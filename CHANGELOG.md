@@ -31,6 +31,14 @@ All notable changes to Loophole are documented here.
   checked on the payload argument only, and sources named only in
   comments do not taint a variable.
 
+### Tests
+
+- **Cross-language secret/crypto fixtures (fixes #96)** — SEC001 now
+  fires on the Python and Go fixtures, CRY001 on the JS fixture and
+  CRY002 on the PHP fixture (mirrored in the `.phtml` twin), all
+  asserted via `EXPECTED` in `tests/selftest.py`. SEC002 coverage was
+  extended to the JS, Go and PHP fixtures at the same time.
+
 ## 1.2.2 — 2026-11-27
 
 ### Fixes
