@@ -2264,6 +2264,60 @@ def rule_REDOS001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# REDOS002 — RegExp built from user input (pattern injection / ReDoS)
+# ---------------------------------------------------------------------------
+
+# Recognisable regex-escaping helpers: wrapping the user input in one of
+# these is the safe idiom and stays silent (issue #92).
+_ESCAPE_REGEXP_HELPERS = re.compile(
+    r"(?:escapeRegExp|escapeRegex|escapeRegexp|escapeStringRegexp|"
+    r"escapeRegExpString|RegExp\.escape)\s*\(")
+
+
+def rule_REDOS002(ctx):
+    """new RegExp() constructed from user input (JS/TS)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.search(r"\bnew\s+RegExp\s*\(", line)
+        if not m:
+            continue
+        args = call_args(line, r"\bnew\s+RegExp")
+        if args is None:
+            continue
+        first = _first_arg(args)
+        if first is None:
+            continue
+        f = first.strip()
+        if not f:
+            continue
+        # A literal pattern is always clean — but is_string_literal() is
+        # fooled by concatenation ('"a" + x + "b"' starts and ends with a
+        # quote) and by template literals, so use the strict check and
+        # reject interpolation explicitly.
+        if is_single_string_literal(f) and "${" not in f:
+            continue
+        if _ESCAPE_REGEXP_HELPERS.search(f):
+            continue  # escapeRegExp-wrapped: the safe idiom
+        taint_var, taint_src = ctx.flow(f)
+        dynamic = (
+            taint_var is not None or taint_src is not None
+            or re.search(r"\+\s*['\"`]|['\"`]\s*\+|\$\{", f) is not None
+        )
+        if not dynamic:
+            continue
+        out.append(ctx.hit(
+            "REDOS002", "high", "RegExp built from user input", i,
+            "Building a regular expression out of request data hands the "
+            "attacker control of a program that runs against server-side "
+            "strings: a crafted pattern can cause catastrophic backtracking "
+            "(ReDoS) or match far more than intended.",
+            "Validate the input against an allowlist, or escape it with an "
+            "escapeRegExp helper before passing it to new RegExp().",
+            taint=_taint_note(taint_var, taint_src, "new RegExp()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # JWT002 — JWT 'none' algorithm / weak secret accepted
 # ---------------------------------------------------------------------------
 
@@ -3055,7 +3109,7 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 63 rules
+# Rule registry — 64 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -3105,6 +3159,7 @@ RULES = [
     ("CSRF001", ("js", "py"), rule_CSRF001),
     ("UPL001", ("js", "py", "php"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
+    ("REDOS002", ("js",), rule_REDOS002),
     ("JWT002", ("js", "py", "php"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php"), rule_CRY005),
@@ -3254,7 +3309,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 63 rules, fired or not) stays fast. Returns {} when the file
+    all 64 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
