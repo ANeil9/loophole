@@ -40,6 +40,7 @@ _loophole() {
                 '--fix-dry[print suggested patches as diffs (never modifies)]' \
                 '--severity[minimum severity to display]:severity:(critical high medium)' \
                 '--exclude[comma-separated dir names to skip]:directory:_files -/' \
+                '--max-size[skip files larger than KB kilobytes]:KB:' \
                 '--no-color[disable colored output]' \
                 '--config[config file]:config file:_files' \
                 '--baseline[baseline file]:baseline file:_files' \
