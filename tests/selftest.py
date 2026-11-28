@@ -1622,9 +1622,9 @@ class TestPrecommit(unittest.TestCase):
                          "hook should pass on py_clean.py:\n" + proc.stdout)
 
     def test_hook_scans_each_staged_file(self):
-        """Several staged files in one invocation: the hook scans each
-        one instead of failing with an argparse error (the scanner takes
-        a single path)."""
+        """Several staged files in one invocation: the hook scans them
+        all in a single scan (issue #47) instead of failing with an
+        argparse error."""
         proc = self._run_hook(os.path.join(FIX, "py_clean.py"),
                               os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(proc.returncode, 1,
@@ -1634,6 +1634,26 @@ class TestPrecommit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0,
                          "hook should pass when every file is clean:\n"
                          + proc.stdout)
+
+    def test_hook_scans_flag_like_filename(self):
+        """A staged file literally named like an option (e.g. --rules)
+        must not make the hook skip the whole staged scan: the hook
+        passes staged names after `--`, so the scanner treats them as
+        paths instead of flags."""
+        with tempfile.TemporaryDirectory() as d:
+            flaglike = os.path.join(d, "--rules")
+            with open(flaglike, "w") as fh:
+                fh.write("x = 1\n")
+            vuln = os.path.join(d, "vuln.py")
+            with open(vuln, "w") as fh:
+                fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
+            proc = subprocess.run(
+                [self.ENTRY, "--rules", "vuln.py"],
+                capture_output=True, text=True, cwd=d)
+            self.assertEqual(proc.returncode, 1,
+                             "the hook must scan the staged files even "
+                             "when one name looks like an option:\n"
+                             + proc.stdout + proc.stderr)
 
 
 class TestCache(unittest.TestCase):
@@ -1734,6 +1754,282 @@ class TestCache(unittest.TestCase):
                              "baseline must hide cached findings too")
             self.assertEqual(data["summary"]["cached"], 2)
 
+    def test_single_root_cache_keeps_old_format(self):
+        """A cache written before the multi-path change (entries with
+        no per-entry config tag) must still serve a single-root scan:
+        single-path invocations behave byte-identically to today, and
+        a warm cache must not be lost on upgrade."""
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            cache = os.path.join(d, "cache.json")
+            code1, data1 = scan_json(d, "--cache", cache)
+            self.assertEqual(data1["summary"]["cached"], 0)
+            # Rewrite the cache the way the previous version wrote
+            # it: same config fingerprint (the config object), but
+            # entries carry no per-entry config tag.
+            sys.path.insert(0, ROOT)
+            import loophole
+            with open(cache) as fh:
+                stored = json.load(fh)
+            self.assertEqual(stored["config"],
+                             loophole._config_fingerprint({}),
+                             "a single-root cache must fingerprint the "
+                             "config object, as before")
+            for entry in stored["entries"].values():
+                entry.pop("cfg", None)
+            with open(cache, "w") as fh:
+                json.dump(stored, fh)
+            code2, data2 = scan_json(d, "--cache", cache)
+            self.assertEqual(data2["summary"]["cached"], 2,
+                             "an old-format cache must still serve a "
+                             "single-root scan")
+            self.assertEqual(data1["findings"], data2["findings"])
+            self.assertEqual(code1, code2)
+
+
+def scan_many(paths, *extra):
+    """Run the scanner over several paths, return (exit_code, report)."""
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        out = tmp.name
+    try:
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan"] + list(paths) +
+            ["--json", out, "--no-color"] + list(extra),
+            capture_output=True, text=True, cwd=ROOT)
+        with open(out) as fh:
+            return proc.returncode, json.load(fh)
+    finally:
+        os.unlink(out)
+
+
+class TestMultipleScanPaths(unittest.TestCase):
+    """One invocation may scan several paths (issue #47): findings are
+    the union of the separate runs, overlapping paths never duplicate,
+    each root keeps its own config / ignore file, and ignored tallies
+    sum across roots."""
+
+    VULN_A = 'API_KEY = "sk-live-abcdef1234567890"\n'
+    VULN_B = 'DB_PASSWORD = "hunter2hunter2"\n'
+
+    def _tree(self, base):
+        a = os.path.join(base, "a")
+        b = os.path.join(base, "b")
+        os.mkdir(a)
+        os.mkdir(b)
+        with open(os.path.join(a, "vuln.py"), "w") as fh:
+            fh.write(self.VULN_A)
+        with open(os.path.join(a, "clean.py"), "w") as fh:
+            fh.write("x = 1\n")
+        with open(os.path.join(b, "vuln.py"), "w") as fh:
+            fh.write(self.VULN_B)
+        return a, b
+
+    def test_two_directories_union_matches_separate_runs(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            code_a, data_a = scan_json(a)
+            code_b, data_b = scan_json(b)
+            code_both, data_both = scan_many([a, b])
+            self.assertEqual(
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_a["findings"] + data_b["findings"])),
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_both["findings"])),
+                "two roots together must yield exactly the union of "
+                "the separate runs")
+            self.assertEqual(code_both, max(code_a, code_b),
+                             "exit code must match the worst separate run")
+
+    def test_overlapping_paths_report_no_duplicates(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            sub = os.path.join(a, "sub")
+            os.mkdir(sub)
+            with open(os.path.join(sub, "deep.py"), "w") as fh:
+                fh.write(self.VULN_A)
+            _, data_a = scan_json(a)
+            _, data_base = scan_json(base)
+            for roots, expected in (
+                    ([a, a], data_a),
+                    ([a, sub], data_a),
+                    ([a, os.path.join(a, "sub", "deep.py")], data_a),
+                    ([a, base], data_base)):
+                code, data = scan_many(roots)
+                self.assertEqual(
+                    data["findings"], expected["findings"],
+                    f"overlapping roots {roots} duplicated or lost "
+                    "findings")
+                self.assertEqual(code, 1)
+
+    def test_mixed_file_and_directory(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            lone = os.path.join(b, "vuln.py")
+            _, data_a = scan_json(a)
+            _, data_lone = scan_json(lone)
+            code, data = scan_many([lone, a])
+            self.assertEqual(
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data["findings"])),
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_a["findings"] + data_lone["findings"])),
+                "a lone file plus a directory must yield the union "
+                "of the two separate runs")
+            self.assertEqual(code, 1)
+
+    def test_per_root_config_and_ignore(self):
+        """Each root uses its own .loophole.json / .loopholeignore;
+        ignored tallies sum across roots."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            # root a: disable SEC001 and ignore one vuln copy.
+            with open(os.path.join(a, "skip.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(a, ".loophole.json"), "w") as fh:
+                json.dump({"disable": ["SEC001"]}, fh)
+            with open(os.path.join(a, ".loopholeignore"), "w") as fh:
+                fh.write("skip.py\n")
+            # root b: ignore vuln.py only; nothing disabled.
+            with open(os.path.join(b, "other.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(b, ".loopholeignore"), "w") as fh:
+                fh.write("vuln.py\n")
+            code, data = scan_many([a, b])
+            self.assertEqual(
+                [(f["rule_id"], os.path.basename(f["path"]))
+                 for f in data["findings"]],
+                [("SEC001", "other.py")],
+                "root a's disable must silence only root a, and each "
+                "root's ignore file must apply to that root alone")
+            self.assertEqual(data["summary"]["ignored"], 2,
+                             "ignored tallies must sum across roots "
+                             "(skip.py + vuln.py)")
+            self.assertEqual(code, 1)
+            # ...while a scan of b alone still fires SEC001: b must
+            # not inherit a's config.
+            _, data_b = scan_json(b)
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                for f in data_b["findings"]),
+                            "root b must not inherit root a's config")
+
+    def test_missing_second_path_exits_2_and_names_it(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, _b = self._tree(base)
+            missing = os.path.join(base, "no-such-dir")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", a, missing,
+                 "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2,
+                             "a missing path among several must exit 2")
+            self.assertIn("no-such-dir", proc.stderr)
+            self.assertNotIn("No loopholes found", proc.stdout)
+
+    def test_cache_spans_roots(self):
+        """--cache stays warm across roots: a second multi-root run
+        serves every unchanged file from the cache."""
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            cache = os.path.join(base, "cache.json")
+            code1, data1 = scan_many([a, b], "--cache", cache)
+            self.assertEqual(data1["summary"]["cached"], 0,
+                             "cold multi-root cache should serve nothing")
+            code2, data2 = scan_many([a, b], "--cache", cache)
+            self.assertEqual(data2["summary"]["cached"], 3,
+                             "warm multi-root cache should serve all "
+                             "three files")
+            self.assertEqual(data1["findings"], data2["findings"])
+            self.assertEqual(code1, code2)
+
+    def test_shared_file_uses_each_root_config(self):
+        """A file reachable through two roots is scanned under each
+        root's config: the result is the union of the separate runs
+        in either root order, so a finding hidden by one root's
+        config is still reported by the other."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            shared = os.path.join(base, "shared")
+            os.mkdir(shared)
+            with open(os.path.join(shared, "vuln.py"), "w") as fh:
+                fh.write(vuln)
+            # Root a disables SEC001; root b (the shared dir) has no
+            # config, so it must still fire SEC001 for the shared
+            # file.
+            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+                json.dump({"disable": ["SEC001"]}, fh)
+            for roots in ([base, shared], [shared, base]):
+                code, data = scan_many(roots)
+                self.assertEqual(code, 1)
+                self.assertTrue(
+                    any(f["rule_id"] == "SEC001"
+                        and f["path"].endswith(
+                            os.path.join("shared", "vuln.py"))
+                        for f in data["findings"]),
+                    f"SEC001 must fire for the shared file under "
+                    f"roots {roots}: root order must not hide it")
+
+    def test_symlink_spellings_both_scanned(self):
+        """Within one root, a file and a symlink to it are both
+        reported: a single-path scan listed both spellings before
+        multi-path, so dropping one would change single-path output."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            target = os.path.join(base, "vuln.py")
+            with open(target, "w") as fh:
+                fh.write(vuln)
+            link = os.path.join(base, "link.py")
+            try:
+                os.symlink(target, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not supported here")
+            code, data = scan_json(base)
+            self.assertEqual(code, 1)
+            hit = {os.path.basename(f["path"])
+                   for f in data["findings"] if f["rule_id"] == "SEC001"}
+            self.assertEqual(hit, {"vuln.py", "link.py"},
+                             "both spellings of the symlinked file "
+                             "must be reported")
+
+    def test_cache_invalidates_when_root_ownership_changes(self):
+        """Moving a file between roots must not restore findings from
+        the old owner: two root plans with the same config sequence
+        but different root identities must not share a cache."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            p = os.path.join(base, "p")
+            pa = os.path.join(p, "a")
+            pc = os.path.join(p, "c")
+            os.makedirs(pa)
+            os.makedirs(pc)
+            with open(os.path.join(pa, "vuln.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(pc, "clean.py"), "w") as fh:
+                fh.write("x = 1\n")
+            # Identical configs disabling SEC001 for a and c; p
+            # itself has no config, so it must fire SEC001 for
+            # p/a/vuln.py.
+            for d in (pa, pc):
+                with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                    json.dump({"disable": ["SEC001"]}, fh)
+            cache = os.path.join(base, "cache.json")
+            code1, data1 = scan_many([pa, p], "--cache", cache)
+            self.assertEqual(code1, 1,
+                             "root p must fire SEC001 for p/a/vuln.py")
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                for f in data1["findings"]))
+            # Same config sequence, different owner: the second plan
+            # must not restore the first plan's cache entries.
+            code2, data2 = scan_many([pc, p], "--cache", cache)
+            self.assertEqual(code2, 1,
+                             "the second plan must still fire SEC001")
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                and f["path"].endswith(
+                                    os.path.join("a", "vuln.py"))
+                                for f in data2["findings"]),
+                            "stale cache entries from the old owner "
+                            "must not hide the finding")
+
 
 class TestShellCompletions(unittest.TestCase):
     """Shell completions stay in sync with the CLI (issue #52).
@@ -1777,6 +2073,17 @@ class TestShellCompletions(unittest.TestCase):
                 self.assertIn(
                     choice, text,
                     f"{name} does not offer --severity choice {choice}")
+
+    def test_zsh_completion_covers_every_scan_path(self):
+        """The zsh completion must offer file/directory completion for
+        every scan path, not just the first one: `scan` takes several
+        paths (issue #47)."""
+        text = self._completion_text("completions/_loophole")
+        self.assertIn("*:scan target:_files", text,
+                      "zsh completion must complete every scan path")
+        self.assertNotIn("1:scan target:_files", text,
+                         "zsh completion must not limit file "
+                         "completion to the first scan path")
 
     def test_bash_completion_syntax(self):
         proc = subprocess.run(

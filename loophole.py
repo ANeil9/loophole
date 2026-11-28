@@ -9,7 +9,8 @@ misconfigurations and debug leaks — with lightweight taint tracking from
 user-controlled input to dangerous sinks.
 
 Usage:
-    python3 loophole.py scan <path> [--json out.json] [--sarif out.sarif]
+    python3 loophole.py scan <path> [<path> ...] [--json out.json]
+                                    [--sarif out.sarif]
                                     [--html report.html] [--junit report.xml]
                                     [--gitlab gl-sast-report.json]
                                     [--fix-dry]
@@ -19,6 +20,11 @@ Usage:
                                     [--baseline base.json]
                                     [--write-baseline base.json]
                                     [--cache cache.json]
+
+    Several paths may be given in one invocation; each is scanned with
+    its own .loophole.json / .loopholeignore and all findings are merged
+    into a single report. A file reachable through two of the paths is
+    scanned and reported once.
 
 Exit code is 1 when any critical/high finding exists (CI-friendly), else 0.
 
@@ -3889,6 +3895,121 @@ def _dedupe_findings(findings):
     return deduped
 
 
+def _scan_roots(plan, excludes, cache_path=None, stats=None,
+                max_size_kb=None):
+    """Scan several roots; returns (findings, ignored_count).
+
+    plan is a list of (root, config, ignore_patterns) — one entry per
+    scan root, so each root keeps its own .loophole.json and
+    .loopholeignore. --exclude and each config's 'exclude' combine
+    with the ignore patterns, as in scan_path.
+
+    Binary files and files larger than max_size_kb kilobytes (see
+    skip_reason(); default 1024, 0 disables the cap) are skipped
+    before any cache lookup and counted in stats["skipped"], under
+    their own counter so the count stays distinguishable from the
+    .loopholeignore tally in stats["ignored"].
+
+    A file reachable through two roots is scanned under each root's
+    own config and ignore policy, so the result is the union of the
+    separate runs regardless of root order; findings are deduplicated
+    afterwards, so a shared file is still reported once. When two
+    roots share the same effective config, the file is scanned once:
+    the later root reuses the earlier root's results. Within one
+    root every spelling is scanned, so a file and a symlink to it are
+    both reported, exactly as a single-path scan did before.
+
+    The --cache is loaded once and saved once, so entries from every
+    root survive. A single-root scan fingerprints the config object
+    itself, exactly as before, so an existing warm cache stays valid.
+    A multi-root scan fingerprints the ordered (root, config) pairs,
+    so moving a file between roots — same config sequence, different
+    owner — invalidates the cache instead of restoring findings
+    produced under the old owner. Each cache entry also records the
+    effective config it was produced under, and an entry is only
+    reused while that config still applies to the file. stats, when
+    given, gains stats["cached"] and stats["scanned"] (totals across
+    roots) and stats["ignored"] sums the ignored-file tallies of all
+    roots.
+    """
+    findings = []
+    if stats is None:
+        stats = {"ignored": 0}
+    stats.setdefault("ignored", 0)
+    stats.setdefault("skipped", 0)
+    cache = {}
+    config_hash = None
+    cache_abs = os.path.abspath(cache_path) if cache_path else None
+    if cache_path:
+        if len(plan) == 1:
+            # The config object itself, as before: an existing warm
+            # single-path cache stays valid after the upgrade.
+            config_hash = _config_fingerprint(plan[0][1])
+        else:
+            # Root identity rides along with each config, so a change
+            # of root ownership invalidates the cache instead of
+            # restoring findings produced under the old owner.
+            config_hash = _config_fingerprint(
+                [[os.path.abspath(root), cfg]
+                 for root, cfg, _pats in plan])
+        cache = load_cache(cache_path, config_hash)
+    kept = {}  # entries for files seen on this run only (prunes deletions)
+    # resolved path -> config fingerprints it was scanned under by
+    # earlier roots; a later root with the same config reuses those
+    # results, a later root with another config scans it again.
+    seen_cfg = {}
+    cached = 0
+    scanned = 0
+    for root, config, ignore_patterns in plan:
+        eff = _config_fingerprint(config)
+        root_excludes = list(excludes or [])
+        if config:
+            root_excludes += config.get("exclude", [])
+        root_seen = set()  # resolved paths scanned under this root
+        for path in sorted(iter_source_files(root, root_excludes,
+                                             ignore_patterns, stats)):
+            if cache_abs and os.path.abspath(path) == cache_abs:
+                continue  # never scan the cache file itself
+            if skip_reason(path, max_size_kb):
+                # Checked before the cache lookup so a skipped file is
+                # never hashed, cached, or counted as scanned.
+                stats["skipped"] += 1
+                continue
+            resolved = os.path.realpath(path)
+            if eff in seen_cfg.get(resolved, ()):
+                # Already scanned under an earlier root with the same
+                # effective config: the findings would be identical.
+                continue
+            root_seen.add(resolved)
+            scanned += 1
+            key = _file_cache_key(path) if cache_path else None
+            entry = cache.get(path) if key is not None else None
+            if (isinstance(entry, dict) and entry.get("key") == key
+                    and entry.get("cfg", eff) == eff
+                    and isinstance(entry.get("findings"), list)):
+                restored = [_finding_from_dict(d)
+                            for d in entry["findings"]]
+                if all(f is not None for f in restored):
+                    findings.extend(restored)
+                    kept[path] = entry
+                    cached += 1
+                    continue
+            fresh = scan_file(path, config, max_size_kb)
+            findings.extend(fresh)
+            if cache_path and key is not None:
+                kept[path] = {"key": key, "cfg": eff,
+                              "findings": [f.to_dict() for f in fresh]}
+        for resolved in root_seen:
+            seen_cfg.setdefault(resolved, set()).add(eff)
+    if cache_path:
+        save_cache(cache_path, kept, config_hash)
+    stats["cached"] = cached
+    stats["scanned"] = scanned
+    findings = _dedupe_findings(findings)
+    findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
+    return findings, stats["ignored"]
+
+
 def scan_path(root, excludes, config=None, ignore_patterns=None,
               cache_path=None, stats=None, max_size_kb=None):
     """Scan root; returns (findings, ignored_count). --exclude and
@@ -3908,56 +4029,8 @@ def scan_path(root, excludes, config=None, ignore_patterns=None,
     given, gains stats["cached"], the number of files served from the
     cache. Without --cache, behaviour is unchanged.
     """
-    findings = []
-    excludes = list(excludes or [])
-    if config:
-        excludes += config.get("exclude", [])
-    if stats is None:
-        stats = {"ignored": 0}
-    stats.setdefault("ignored", 0)
-    stats.setdefault("skipped", 0)
-    cache = {}
-    config_hash = None
-    cache_abs = os.path.abspath(cache_path) if cache_path else None
-    if cache_path:
-        config_hash = _config_fingerprint(config)
-        cache = load_cache(cache_path, config_hash)
-    kept = {}  # entries for files seen on this run only (prunes deletions)
-    cached = 0
-    scanned = 0
-    for path in sorted(iter_source_files(root, excludes, ignore_patterns,
-                                         stats)):
-        if cache_abs and os.path.abspath(path) == cache_abs:
-            continue  # never scan the cache file itself
-        if skip_reason(path, max_size_kb):
-            # Checked before the cache lookup so a skipped file is
-            # never hashed, cached, or counted as scanned.
-            stats["skipped"] += 1
-            continue
-        scanned += 1
-        key = _file_cache_key(path) if cache_path else None
-        entry = cache.get(path) if key is not None else None
-        if (isinstance(entry, dict) and entry.get("key") == key
-                and isinstance(entry.get("findings"), list)):
-            restored = [_finding_from_dict(d)
-                        for d in entry["findings"]]
-            if all(f is not None for f in restored):
-                findings.extend(restored)
-                kept[path] = entry
-                cached += 1
-                continue
-        fresh = scan_file(path, config, max_size_kb)
-        findings.extend(fresh)
-        if cache_path and key is not None:
-            kept[path] = {"key": key,
-                          "findings": [f.to_dict() for f in fresh]}
-    if cache_path:
-        save_cache(cache_path, kept, config_hash)
-    stats["cached"] = cached
-    stats["scanned"] = scanned
-    findings = _dedupe_findings(findings)
-    findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
-    return findings, stats["ignored"]
+    return _scan_roots([(root, config, ignore_patterns)], excludes,
+                       cache_path, stats, max_size_kb=max_size_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -4441,10 +4514,10 @@ def build_parser():
         description="Loophole v%s — static security scanner for "
                     "JS/TS, Python, Go and PHP." % VERSION)
     sub = p.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("scan", help="scan a file or directory")
-    s.add_argument("path", nargs="?",
-                   help="file or directory to scan (not needed with "
-                        "--rules or --explain)")
+    s = sub.add_parser("scan", help="scan files or directories")
+    s.add_argument("paths", nargs="*", metavar="path",
+                   help="one or more files or directories to scan "
+                        "(not needed with --rules or --explain)")
     s.add_argument("--json", dest="json_out", metavar="FILE",
                    help="write findings as JSON")
     s.add_argument("--sarif", dest="sarif_out", metavar="FILE",
@@ -4506,7 +4579,7 @@ def main(argv=None):
 
     if args.command == "scan" and args.rules:
         rules_config = load_config(args.config,
-                                   args.path if args.path else ".")
+                                   args.paths[0] if args.paths else ".")
         for rid, langs, _fn in RULES:
             print(f"{rid:10} {','.join(langs)}")
         for rule in rules_config.get("custom_rules", []):
@@ -4515,30 +4588,34 @@ def main(argv=None):
         print(f"\n{len(RULES)} rules total.")
         return 0
 
-    if args.path is None:
+    if not args.paths:
         parser.error("the following arguments are required: path")
 
-    if not os.path.exists(args.path):
-        print(f"loophole: no such file or directory: {args.path}",
-              file=sys.stderr)
+    missing = [p for p in args.paths if not os.path.exists(p)]
+    if missing:
+        for p in missing:
+            print(f"loophole: no such file or directory: {p}",
+                  file=sys.stderr)
         return 2
 
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
 
     excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
-    config = load_config(args.config, args.path)
-    ignore_patterns = load_ignore_patterns(args.path)
+    # Each root keeps its own .loophole.json / .loopholeignore; an
+    # explicit --config wins for every root.
+    plan = [(root, load_config(args.config, root),
+             load_ignore_patterns(root)) for root in args.paths]
     stats = {}
-    findings, ignored = scan_path(args.path, excludes, config,
-                                  ignore_patterns,
-                                  cache_path=args.cache, stats=stats,
-                                  max_size_kb=args.max_size)
+    findings, ignored = _scan_roots(plan, excludes,
+                                    cache_path=args.cache, stats=stats,
+                                    max_size_kb=args.max_size)
     cached = stats.get("cached", 0)
     skipped = stats.get("skipped", 0)
 
     if stats.get("scanned", 0) == 0:
-        print(f"loophole: warning: scanned 0 files under {args.path} "
+        print(f"loophole: warning: scanned 0 files under "
+              f"{', '.join(args.paths)} "
               f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
@@ -4573,8 +4650,16 @@ def main(argv=None):
                    skipped=skipped)
         print(f"JSON report: {args.json_out}")
     if args.sarif_out:
-        write_sarif(findings, args.sarif_out,
-                    config.get("custom_rules", []))
+        # Custom rules come from every root's config; dedupe by id so
+        # a rule defined under two roots gets one SARIF card.
+        custom_rules = []
+        seen_custom = set()
+        for _root, _cfg, _ign in plan:
+            for rule in _cfg.get("custom_rules", []):
+                if rule.get("id") not in seen_custom:
+                    seen_custom.add(rule.get("id"))
+                    custom_rules.append(rule)
+        write_sarif(findings, args.sarif_out, custom_rules)
         print(f"SARIF report: {args.sarif_out}")
     if args.html_out:
         write_html(findings, args.html_out)
