@@ -116,3 +116,9 @@ const ldapClient = require('ldapjs').createClient({ url: 'ldap://dc' });
 app.post('/directory', (req, res) => {
   ldapClient.search('dc=example,dc=com', { filter: `(uid=${req.body.user})` }, () => {}); // LDAP001
 });
+app.get('/timer', (req, res) => {
+  const x = req.query.code;
+  setTimeout(req.query.code, 100); // EVAL002 (tainted)
+  setTimeout("run(" + x + ")", 10); // EVAL002 (dynamic)
+  res.send('ok');
+});
