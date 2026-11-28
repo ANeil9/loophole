@@ -1199,6 +1199,33 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(base)
 
+    def test_baseline_path_spellings(self):
+        """Issue #69: a baseline written under one spelling of the scan
+        root (absolute) must suppress the same findings under another
+        spelling (relative to the working directory)."""
+        abs_root = os.path.abspath(FIX)
+        rel_root = os.path.relpath(FIX, ROOT)
+        with tempfile.NamedTemporaryFile(suffix=".json",
+                                         delete=False) as tmp:
+            base = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", abs_root,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            with open(base) as fh:
+                data = json.load(fh)
+            self.assertTrue(data["entries"],
+                            "baseline file has no entries")
+            code, findings = scan(rel_root, "--baseline", base)
+            self.assertEqual(findings, [],
+                             "baseline written under one path spelling "
+                             "did not suppress findings under another")
+            self.assertEqual(code, 0)
+        finally:
+            os.unlink(base)
+
     def test_config_parser_edge_cases(self):
         """Issue #51: a broken .loophole.json warns on stderr and is
         ignored — the scan still completes with the same findings and

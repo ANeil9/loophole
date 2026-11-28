@@ -4209,18 +4209,35 @@ def write_gitlab(findings, out_path):
 # Baseline: known findings you accept today, so CI only fails on NEW ones
 # ---------------------------------------------------------------------------
 
-def _baseline_key(f):
+_BASELINE_FORMAT = 2
+
+
+def _baseline_path(path, root):
+    """Root-relative, forward-slash form of a finding path, so the same
+    tree scanned as `proj`, `./proj` or an absolute path gives one key."""
+    try:
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:  # paths on different drives (Windows)
+        rel = path
+    return rel.replace(os.sep, "/")
+
+
+def _baseline_key(f, root=None):
     # snippet (not just line) so a finding survives small line shifts
-    return (f.rule_id, f.path, f.snippet)
+    path = _baseline_path(f.path, root) if root is not None else f.path
+    return (f.rule_id, path, f.snippet)
 
 
-def write_baseline(findings, out_path):
+def write_baseline(findings, out_path, root=None):
     data = {
         "tool": "loophole",
         "version": VERSION,
+        "format": _BASELINE_FORMAT,
         "entries": [
-            {"rule_id": f.rule_id, "path": f.path, "line": f.line,
-             "snippet": f.snippet}
+            {"rule_id": f.rule_id,
+             "path": _baseline_path(f.path, root) if root is not None
+             else f.path,
+             "line": f.line, "snippet": f.snippet}
             for f in findings
         ],
     }
@@ -4230,9 +4247,16 @@ def write_baseline(findings, out_path):
 
 
 def load_baseline(path):
-    """Return the set of (rule_id, path, snippet) keys in a baseline."""
+    """Return the set of (rule_id, path, snippet) keys in a baseline.
+
+    Paths are root-relative (format 2). Older baselines stored the raw
+    spelling of the scan root, so they would silently match nothing;
+    reject them instead."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
+    if data.get("format") != _BASELINE_FORMAT:
+        raise ValueError("written by an older loophole (baseline format "
+                         "1); regenerate it with --write-baseline")
     return {(e["rule_id"], e["path"], e["snippet"])
             for e in data.get("entries", [])}
 
@@ -4421,7 +4445,7 @@ def main(argv=None):
               f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
-        write_baseline(findings, args.write_baseline)
+        write_baseline(findings, args.write_baseline, args.path)
         print(f"Baseline written: {args.write_baseline} "
               f"({len(findings)} findings recorded)")
         return 0
@@ -4433,7 +4457,7 @@ def main(argv=None):
                   f"{exc}", file=sys.stderr)
             return 2
         findings = [f for f in findings
-                    if _baseline_key(f) not in known]
+                    if _baseline_key(f, args.path) not in known]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
