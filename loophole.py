@@ -862,9 +862,21 @@ def rule_XSS003(ctx):
 
 
 def rule_XSS004(ctx):
-    """PHP echo/print of superglobals without escaping."""
+    """PHP echo/print of superglobals without escaping.
+
+    Also covers the attacker-influenced $_SERVER keys (issue #94):
+    PHP_SELF and REQUEST_URI carry the request path, HTTP_REFERER and
+    HTTP_USER_AGENT are attacker-controlled headers, so echoing any of
+    them unescaped is reflected XSS — e.g. <form action="<?php echo
+    $_SERVER['PHP_SELF']; ?>">.
+    """
+    # $_SERVER keys an attacker can influence (issue #94).
+    server_keys = r"(PHP_SELF|REQUEST_URI|HTTP_REFERER|HTTP_USER_AGENT)"
+    server = r"\$_SERVER\[['\"]?" + server_keys + r"['\"]?\]"
     pats = {"php": [r"<\?=\s*\$_(GET|POST|REQUEST|COOKIE)\b",
-                    r"\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)\b"]}
+                    r"\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)\b",
+                    r"<\?=\s*" + server,
+                    r"\b(echo|print)\s*\(?\s*[^;]*" + server]}
     findings = []
     for i, line in enumerate(ctx.lines, 1):
         for pat in pats["php"]:
@@ -875,8 +887,10 @@ def rule_XSS004(ctx):
                 break  # escaped: safe
             findings.append(ctx.hit(
                 "XSS004", "high", "Unescaped echo of user input (PHP)", i,
-                "Printing $_GET/$_POST directly reflects attacker input into "
-                "the page — reflected XSS.",
+                "Printing $_GET/$_POST — or the attacker-influenced "
+                "$_SERVER keys PHP_SELF, REQUEST_URI, HTTP_REFERER and "
+                "HTTP_USER_AGENT — directly reflects attacker input into "
+                "the page: reflected XSS.",
                 "Escape with htmlspecialchars($v, ENT_QUOTES, 'UTF-8')."))
             break
     return findings
