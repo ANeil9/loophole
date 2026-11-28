@@ -933,6 +933,36 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_taint_propagates_through_plain_copies(self):
+        """Taint follows plain variable copies (u -> w -> sink), but not
+        through a call that may sanitise (w = sanitize(u))."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def chain(request):\n"
+            "    u = request.args.get('u')\n"
+            "    w = u\n"
+            "    requests.get(w)\n"
+            "def sanitised(request):\n"
+            "    u = request.args.get('u')\n"
+            "    s = sanitize(u)\n"
+            "    requests.get(s)\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = [f for f in loophole.scan_file(path)
+                        if f.rule_id == "SSRF001"]
+            self.assertEqual(sorted(f.line for f in findings), [5],
+                             "copy chain must flag line 5 only")
+            self.assertIn("request.args.get", findings[0].taint,
+                          "taint note should name the original source")
+        finally:
+            os.unlink(path)
+
     def test_ignore_suppression(self):
         """loophole:ignore (space and = forms, plus bare) silences rules."""
         sys.path.insert(0, ROOT)

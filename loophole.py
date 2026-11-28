@@ -297,8 +297,33 @@ def _source_hit(rhs, lang):
     return any(re.search(p, rhs) for p in TAINT_SOURCES[lang])
 
 
+def _copy_assign(code, lang):
+    """(lhs, rhs_var) if `code` is a plain copy `lhs = var`, else None.
+
+    Only a bare identifier on the right counts; a call such as
+    sanitize(u) is not a copy, so taint does not flow through it.
+    """
+    for pat in ASSIGN_PATTERNS[lang]:
+        if "{" in pat:
+            continue
+        m = re.search(pat, code)
+        if not m:
+            continue
+        lhs, rhs = m.group(1), m.group(2)
+        # avoid `==`, `!=`, `<=`, `>=` false matches
+        if re.match(r"[A-Za-z_$\w]*\s*[=!<>]=\s*", code[m.start():]):
+            return None
+        var = re.fullmatch(r"\s*(\$?[A-Za-z_$][\w$]*)\s*;?\s*", rhs)
+        return (lhs, var.group(1)) if var else None
+    return None
+
+
 def find_tainted_vars(lines, lang):
-    """Return {var_name: source_description} for tainted variables."""
+    """Return {var_name: source_description} for tainted variables.
+
+    Source assignments are found first; plain copies of tainted variables
+    (u = src; w = u) are then propagated to a fixpoint.
+    """
     tainted = {}
     for line in lines:
         code = line.split("//")[0] if lang == "go" else line
@@ -322,6 +347,15 @@ def find_tainted_vars(lines, lang):
                     continue
                 tainted[lhs] = rhs.strip()[:60]
             break
+    changed = True
+    while changed:
+        changed = False
+        for line in lines:
+            code = line.split("//")[0] if lang == "go" else line
+            copy = _copy_assign(code, lang)
+            if copy and copy[1] in tainted and copy[0] not in tainted:
+                tainted[copy[0]] = tainted[copy[1]]
+                changed = True
     return tainted
 
 
@@ -349,6 +383,11 @@ def _taint_step(tainted, origin, line, lang, clear=True):
         tainted.update(single)
         for name in single:
             origin[name] = _indent(line)
+        return
+    copy = _copy_assign(code, lang)
+    if copy and copy[1] in tainted:
+        tainted[copy[0]] = tainted[copy[1]]
+        origin[copy[0]] = _indent(line)
         return
     if not clear:
         return
