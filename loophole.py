@@ -325,6 +325,77 @@ def find_tainted_vars(lines, lang):
     return tainted
 
 
+LOOP_HEAD_RE = re.compile(r"^\s*(for|while|foreach)\b")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _taint_step(tainted, origin, line, lang, clear=True):
+    """Apply one source line to a running taint map, in place.
+
+    A source assignment taints its target and records the line's indent in
+    `origin`. A plain reassignment to a value that uses no tainted variable
+    clears the name only when it sits at the same or an outer indent as the
+    source: a clean reassignment nested deeper (in an if/else or other
+    block) may not run, so the flow is kept. Anything else (e.g. a call that
+    still receives a tainted argument) leaves the map unchanged. With
+    clear=False only source assignments are applied.
+    """
+    code = line.split("//")[0] if lang == "go" else line
+    single = find_tainted_vars([line], lang)
+    if single:
+        tainted.update(single)
+        for name in single:
+            origin[name] = _indent(line)
+        return
+    if not clear:
+        return
+    for pat in ASSIGN_PATTERNS[lang]:
+        m = re.search(pat, code)
+        if not m or "{" in pat:
+            continue
+        lhs, rhs = m.group(1), m.group(2)
+        if re.match(r"[A-Za-z_$\w]*\s*[=!<>]=\s*", code[m.start():]):
+            continue
+        if (lhs in tainted and tainted_in_call(rhs, tainted) is None
+                and _indent(line) <= origin.get(lhs, 0)):
+            del tainted[lhs]
+            origin.pop(lhs, None)
+        break
+
+
+def _enclosing_loops(lines, idx):
+    """0-based indexes of the loop headers whose body contains lines[idx],
+    innermost first. Blocks are recognised by indentation."""
+    loops = []
+    floor = _indent(lines[idx])
+    for j in range(idx - 1, -1, -1):
+        if floor == 0:
+            break
+        if not lines[j].strip():
+            continue
+        ind = _indent(lines[j])
+        if ind < floor:
+            if LOOP_HEAD_RE.match(lines[j]):
+                loops.append(j)
+            floor = ind
+    return loops
+
+
+def _loop_end(lines, j):
+    """0-based index of the last non-blank line of the loop headed at j."""
+    head = _indent(lines[j])
+    end = j
+    for k in range(j + 1, len(lines)):
+        if lines[k].strip():
+            if _indent(lines[k]) <= head:
+                break
+            end = k
+    return end
+
+
 def _php_tainted_asof(lines, upto_line):
     """Tainted PHP vars as of a given call line (1-based, inclusive).
 
@@ -533,19 +604,50 @@ class Ctx:
         self.lines = lines
         self.tainted = find_tainted_vars(lines, lang)
         self.formatted = find_formatted_vars(lines, lang)
+        self._asof_line = 0      # lines replayed into _asof_state so far
+        self._asof_state = {}
+        self._asof_origin = {}
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None):
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint)
 
-    def flow(self, args):
+    def taint_asof(self, lineno):
+        """Tainted variables as of a sink line (1-based, inclusive).
+
+        Assignments are replayed in file order, so a source below the sink
+        does not taint it. Rules scan lines in order, so the replay is
+        incremental; going backwards restarts it. Inside a for/while body
+        the next iteration also reaches the sink with whatever taint the
+        rest of the body leaves behind (loop back-edge), so that is added.
+        """
+        if lineno < self._asof_line:
+            self._asof_line = 0
+            self._asof_state = {}
+            self._asof_origin = {}
+        while self._asof_line < lineno:
+            _taint_step(self._asof_state, self._asof_origin,
+                        self.lines[self._asof_line], self.lang)
+            self._asof_line += 1
+        result = dict(self._asof_state)
+        idx = lineno - 1
+        for j in _enclosing_loops(self.lines, idx):
+            tail, tail_origin = {}, {}
+            for line in self.lines[idx + 1:_loop_end(self.lines, j) + 1]:
+                _taint_step(tail, tail_origin, line, self.lang)
+            result.update(tail)
+        return result
+
+    def flow(self, args, lineno=None):
         """Taint flow into call arguments.
 
         Returns (var_name_or_None, source_text_or_None). Detects variables
         assigned from tainted sources AND direct source usage such as
-        query($_GET['id']) (1-hop).
+        query($_GET['id']) (1-hop). With lineno, taint is evaluated as of
+        that sink line; without it, the file-wide view is used.
         """
-        return _flow_in(args, self.tainted, self.lang)
+        tainted = self.tainted if lineno is None else self.taint_asof(lineno)
+        return _flow_in(args, tainted, self.lang)
 
 
 def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
@@ -717,7 +819,7 @@ def _sqli_js(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if ("${" in first
                 or re.search(r"['\"`]\s*\+\s*|\+\s*['\"`]", first)
                 or first in ctx.formatted):
@@ -741,7 +843,7 @@ def _sqli_py(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (re.match(r"""f['"]""", first) is not None
                    or re.search(r"""['"]\s*%\s*(\(|\w)""", first) is not None
                    or ".format(" in first
@@ -771,7 +873,7 @@ def _sqli_go(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if ("fmt.Sprintf" in first
                 or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
                 or first in ctx.formatted):
@@ -795,7 +897,7 @@ def _sqli_php(ctx):
         if args is None:
             continue
         # mysqli_query($conn, $sql): the query may be the 2nd arg
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         formatted_hit = any(word_in(args, v) for v in ctx.formatted)
         if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)
                 or formatted_hit):
@@ -828,7 +930,7 @@ def rule_XSS001(ctx):
         rhs_code = re.sub(r"\s*//.*$", "", rhs)  # ignore trailing comment
         if is_string_literal(rhs_code.rstrip(" ;")):
             continue  # static HTML string: safe
-        taint_var, taint_src = ctx.flow(rhs)
+        taint_var, taint_src = ctx.flow(rhs, i)
         findings.append(ctx.hit(
             "XSS001", "high", "Dynamic HTML via innerHTML", i,
             "Assigning attacker-influenced strings to innerHTML executes "
@@ -847,7 +949,7 @@ def rule_XSS002(ctx):
         args = call_args(line, r"document\.write(?:ln)?")
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         out.append(ctx.hit(
             "XSS002", "medium", "Dynamic document.write()", i,
             "document.write with dynamic content is an XSS sink and also "
@@ -940,7 +1042,7 @@ def rule_CMD001(ctx):
             if args is None:
                 continue
             first = _first_arg(args).strip()
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             shell_true = re.search(r"shell\s*:\s*true", args) is not None
             # the *command* (first arg) must be dynamic to be injectable;
             # execFile("ls") with a literal is safe
@@ -969,7 +1071,7 @@ def rule_CMD002(ctx):
             if "subprocess" in func and not re.search(
                     r"shell\s*=\s*True", args):
                 continue  # list-form subprocess without shell: safe
-            dyn, taint_var = _cmd_dynamic(args, ctx.tainted)
+            dyn, taint_var = _cmd_dynamic(args, ctx.taint_asof(i))
             if dyn:
                 out.append(ctx.hit(
                     "CMD002", "critical",
@@ -990,7 +1092,7 @@ def rule_CMD003(ctx):
         args = call_args(line, r"exec\.Command")
         if args is None:
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if re.search(r'"sh"\s*,\s*"-c"', args) and (
                 taint_var or re.search(r",\s*[a-zA-Z_]\w*\s*\)?\s*$", args)):
             out.append(ctx.hit(
@@ -1021,7 +1123,7 @@ def rule_CMD004(ctx):
         args = call_args(line, r"(?i)\b" + m.group(1))
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if "$" in args or taint_var:
             out.append(ctx.hit(
                 "CMD004", "critical",
@@ -1065,7 +1167,7 @@ def rule_PATH001(ctx):
                 args = rest if rest else None
             if args is None or is_string_literal(args):
                 continue
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
                        or re.search(r"\+\s*|\.\s*\$|\$\{", args)
                        is not None)
@@ -1101,7 +1203,7 @@ def rule_PATH002(ctx):
                 args = rest if rest else None
             if args is None or ".." not in args:
                 continue
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             if taint_var or taint_src or re.search(
                     r"\+\s*|\.\s*\$|\$\{", args):
                 out.append(ctx.hit(
@@ -1309,7 +1411,7 @@ def rule_EVAL001(ctx):
         args = call_args(line, r"(?<![\w.])eval")
         if args is None or is_string_literal(args):
             continue  # eval("1+1") — smelly but not exploitable
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if re.search(r"\$\w+|\+\s*['\"]|['\"]\s*\+|\$\{|%s|f['\"]", args) \
                 or taint_var or taint_src or re.search(r"[A-Za-z_$][\w$]*", args):
             out.append(ctx.hit(
@@ -1332,7 +1434,7 @@ def rule_EVAL002(ctx):
         args = call_args(line, r"\bnew\s+Function")
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         out.append(ctx.hit(
             "EVAL002", "high", "new Function() with dynamic input", i,
             "new Function() compiles strings to code — same arbitrary-code-"
@@ -1361,7 +1463,7 @@ def rule_EVAL002(ctx):
                     continue  # arrow / function expression: safe
                 if re.fullmatch(r"[A-Za-z_$][\w$]*", f):
                     continue  # plain function reference, e.g. setTimeout(tick, 10)
-                taint_var, taint_src = ctx.flow(first)
+                taint_var, taint_src = ctx.flow(first, i)
                 dynamic = (
                     taint_var is not None or taint_src is not None
                     or re.search(r"\+\s*['\"]|['\"]\s*\+|\$\{|%s", f) is not None
@@ -1412,7 +1514,7 @@ def rule_SSRF001(ctx):
                 continue
             if is_string_literal(args):
                 continue  # fixed URL: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
                        or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
                                    r"%\s*\(|f['\"]", args) is not None)
@@ -1725,7 +1827,7 @@ def rule_PROTO001(ctx):
             hit = True
         # Object.assign into a fresh object with request data flowing in
         args = call_args(line, r"Object\.assign")
-        if args is not None and ctx.flow(args) != (None, None):
+        if args is not None and ctx.flow(args, i) != (None, None):
             hit = True
         # direct __proto__ writes
         if re.search(r"\.__proto__\b|\[\s*['\"]__proto__['\"]\s*\]", line):
@@ -1874,7 +1976,7 @@ def rule_NOSQL001(ctx):
         if not m:
             continue
         args = line[m.start():]
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if taint_var or taint_src or "$where" in args:
             out.append(ctx.hit(
                 "NOSQL001", "high", "NoSQL injection (query from input)",
@@ -1968,7 +2070,7 @@ def rule_REDIR001(ctx):
             if is_string_literal(_first_arg(
                     args[args.find("(") + 1:]) if "(" in args else args):
                 continue  # fixed target: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var or taint_src
                        or re.search(r"\+\s*['\"\$]|['\"]\s*\+\s*\$|\$\{"
                                     r"|%\s*\(|f['\"]|\.\s*\$", args))
@@ -2516,7 +2618,7 @@ def rule_LDAP001(ctx):
         args = call_args(line, sink) or region
         if is_string_literal(_first_arg(args)):
             continue  # static filter: safe
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (taint_var or taint_src
                    or re.search(r"\$\{|['\"]\s*\+|\+\s*['\"]|%\s*\(|"
                                 r"f['\"]|\.\s*\$", args))
@@ -2588,7 +2690,7 @@ def rule_HDR001(ctx):
 # SSTI — server-side template injection
 # ---------------------------------------------------------------------------
 
-def _dynamic_arg(ctx, args):
+def _dynamic_arg(ctx, args, lineno=None):
     """True when the FIRST call argument is not a plain literal: tainted,
     concatenated, interpolated or a bare variable/expression. (Only the
     first argument is judged — later arguments are usually data.)"""
@@ -2597,7 +2699,7 @@ def _dynamic_arg(ctx, args):
     first = _first_arg(args).strip()
     if is_string_literal(first):
         return False
-    taint_var, taint_src = ctx.flow(first)
+    taint_var, taint_src = ctx.flow(first, lineno)
     if taint_var or taint_src:
         return True
     return bool(re.search(r"\+\s*['\"]|['\"]\s*\+|\$\{|%\s*\(|\.\s*\$",
@@ -2639,7 +2741,7 @@ def rule_SSTI001(ctx):
                              r"\s*\.\s*Parse\s*\("
                              r"|\.New\s*\([^)]*\)\s*\.Parse\s*\(", line):
                 continue
-            if _dynamic_arg(ctx, call_args(line, r"\.Parse")):
+            if _dynamic_arg(ctx, call_args(line, r"\.Parse"), i):
                 out.append(ctx.hit(
                     "SSTI001", "high",
                     "Server-side template injection (input parsed as "
@@ -2650,7 +2752,7 @@ def rule_SSTI001(ctx):
     for i, line in enumerate(ctx.lines, 1):
         for pat in sinks:
             args = call_args(line, pat)
-            if args is not None and _dynamic_arg(ctx, args):
+            if args is not None and _dynamic_arg(ctx, args, i):
                 out.append(ctx.hit(
                     "SSTI001", "high",
                     "Server-side template injection (input used as "
@@ -2885,7 +2987,7 @@ def rule_CRLF001(ctx):
             continue
         if is_string_literal(args.strip().rstrip(";")):
             continue  # static value (e.g. a fixed CSP header): safe
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (taint_var or taint_src
                    or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
                                 r"%\s*\(|\bf['\"]", args))
@@ -2979,13 +3081,13 @@ def rule_REDIR002(ctx):
                                r"\b", line):
             rhs = m.group(1).strip().rstrip(";")
             if not is_string_literal(rhs):
-                taint_var, taint_src = ctx.flow(rhs)
+                taint_var, taint_src = ctx.flow(rhs, i)
                 hit = bool(taint_var or taint_src
                            or re.search(r"\+|\$\{|`", rhs))
         if not hit:
             for pat in (r"location\.assign", r"location\.replace"):
                 args = call_args(line, pat)
-                if args is not None and _dynamic_arg(ctx, args):
+                if args is not None and _dynamic_arg(ctx, args, i):
                     hit = True
                     break
         if hit:
@@ -3047,7 +3149,7 @@ def rule_XSS005(ctx):
                 continue
             if is_single_string_literal(args):
                 continue  # static HTML string: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             out.append(ctx.hit(
                 "XSS005", "high",
                 "Dynamic content via template.HTML (escaping bypass)", i,

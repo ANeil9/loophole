@@ -868,6 +868,71 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_taint_is_position_aware(self):
+        """Taint is evaluated as of the sink line (issue #70): a sink above
+        the tainted assignment, or after a reassignment to a literal, is
+        not a taint-based SSRF001 finding. A sink after the source is."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def before(request):\n"
+            "    r = requests.get(u)\n"
+            "    u = request.args.get('u')\n"
+            "    return r\n"
+            "def cleared(request):\n"
+            "    u = request.args.get('u')\n"
+            "    u = 'https://example.com/'\n"
+            "    requests.get(u)\n"
+            "def after(request):\n"
+            "    u = request.args.get('u')\n"
+            "    requests.get(u)\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            flagged = sorted(f.line for f in loophole.scan_file(path)
+                             if f.rule_id == "SSRF001")
+            self.assertEqual(flagged, [12])
+        finally:
+            os.unlink(path)
+
+    def test_taint_respects_branches_and_loops(self):
+        """Control flow: a clean reassignment inside a branch does not clear
+        taint for later sinks, and a sink in a loop sees taint assigned
+        later in the same loop body (next iteration)."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def branch(request, c):\n"
+            "    u = request.args.get('u')\n"
+            "    if c:\n"
+            "        u = 'https://example.com/'\n"
+            "    requests.get(u)\n"
+            "def loop(request, items):\n"
+            "    for _ in items:\n"
+            "        requests.get(u)\n"
+            "        u = request.args.get('u')\n"
+            "def loop_cleared(request, items):\n"
+            "    for _ in items:\n"
+            "        requests.get(w)\n"
+            "        w = request.args.get('w')\n"
+            "        w = 'https://example.com/'\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            flagged = sorted(f.line for f in loophole.scan_file(path)
+                             if f.rule_id == "SSRF001")
+            self.assertEqual(flagged, [6, 9])
+        finally:
+            os.unlink(path)
+
     def test_ignore_suppression(self):
         """loophole:ignore (space and = forms, plus bare) silences rules."""
         sys.path.insert(0, ROOT)
