@@ -3316,9 +3316,11 @@ def load_config(explicit_path, root):
 def load_ignore_patterns(root):
     """Read .loopholeignore from the scanned root (or the scanned
     file's directory): gitignore-style patterns, one per line. Blank
-    lines and '#' comments are ignored. A broken file warns on stderr
-    and is ignored — a scan must never die because of its ignore file.
-    Returns the pattern list (empty when no file exists).
+    lines and '#' comments are ignored. A leading '!' negates a
+    pattern (see ignore_match): the last matching pattern wins. A
+    broken file warns on stderr and is ignored — a scan must never
+    die because of its ignore file. Returns the pattern list (empty
+    when no file exists).
     """
     base = root if os.path.isdir(root) else os.path.dirname(
         os.path.abspath(root))
@@ -3341,30 +3343,80 @@ def load_ignore_patterns(root):
     return patterns
 
 
-def ignore_match(rel, patterns):
-    """True if a gitignore-style pattern matches a '/'-separated
-    path relative to the scanned root.
+def _single_match(rel, parts, pat):
+    """True if one gitignore-style pattern (without a leading '!')
+    matches a '/'-separated path relative to the scanned root.
 
     - 'name' matches a file or directory name at any depth.
     - 'path/' matches everything under that directory.
     - '*', '?' globs match a path component ('*.min.js') or, when the
       pattern contains '/', the relative path ('generated/*').
     """
+    if pat.endswith("/"):
+        prefix = pat.rstrip("/")
+        return rel == prefix or rel.startswith(prefix + "/")
+    if "/" not in pat:
+        if "*" in pat or "?" in pat:
+            return any(fnmatch.fnmatch(p, pat) for p in parts)
+        return pat in parts
+    return fnmatch.fnmatch(rel, pat)
+
+
+def ignore_match(rel, patterns):
+    """True if a gitignore-style pattern matches a '/'-separated
+    path relative to the scanned root, with the last matching pattern
+    winning.
+
+    - 'name' matches a file or directory name at any depth.
+    - 'path/' matches everything under that directory.
+    - '*', '?' globs match a path component ('*.min.js') or, when the
+      pattern contains '/', the relative path ('generated/*').
+    - '!pattern' negates: a path matching a '!' pattern is re-included
+      unless a later ignore pattern matches it again.
+    """
     parts = rel.split("/")
+    ignored = False
     for pat in patterns:
-        if pat.endswith("/"):
-            prefix = pat.rstrip("/")
-            if rel == prefix or rel.startswith(prefix + "/"):
+        negate = pat.startswith("!")
+        if negate:
+            pat = pat[1:]
+            if not pat:
+                continue
+        if _single_match(rel, parts, pat):
+            ignored = not negate
+    return ignored
+
+
+def _negation_may_match(rel, patterns):
+    """True if a '!' pattern could re-include a file at or under
+    directory `rel` (a '/'-separated path relative to the scanned
+    root), so the directory must still be walked instead of pruned.
+
+    Conservative on purpose: a bare name pattern matches at any depth,
+    and a path pattern counts whenever its components overlap the
+    directory's path (globs included). Walking a little extra never
+    misses a negated file; the per-file check in iter_source_files
+    still skips everything that stays ignored.
+    """
+    rel_parts = rel.split("/")
+    for pat in patterns:
+        if not pat.startswith("!"):
+            continue
+        neg = pat[1:]
+        if not neg:
+            continue
+        if neg.endswith("/"):
+            prefix = neg.rstrip("/")
+            if (rel == prefix or rel.startswith(prefix + "/")
+                    or prefix.startswith(rel + "/")):
                 return True
             continue
-        if "/" not in pat:
-            if "*" in pat or "?" in pat:
-                if any(fnmatch.fnmatch(p, pat) for p in parts):
-                    return True
-            elif pat in parts:
-                return True
-            continue
-        if fnmatch.fnmatch(rel, pat):
+        if "/" not in neg:
+            return True
+        neg_parts = neg.split("/")
+        if all(rp == np or fnmatch.fnmatch(rp, np)
+               or fnmatch.fnmatch(np, rp)
+               for rp, np in zip(rel_parts, neg_parts)):
             return True
     return False
 
@@ -3418,7 +3470,9 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
     glob are skipped. Patterns from .loopholeignore are applied the
     same way — ignored directories are pruned and their scannable
     files counted in stats["ignored"], ignored files are skipped and
-    counted too.
+    counted too. An ignored directory that may contain a negated
+    ('!pattern') descendant is still walked, so the negated files can
+    be re-included while the rest stay ignored.
     """
     excluded = set(DEFAULT_EXCLUDES) | set(excludes or [])
     ignore_patterns = ignore_patterns or []
@@ -3434,6 +3488,11 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
             if d in excluded or d.startswith("."):
                 continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
+                if _negation_may_match(rel, ignore_patterns):
+                    # a negated file may live under this directory:
+                    # walk it and let the per-file check decide
+                    keep.append(d)
+                    continue
                 if stats is not None:
                     stats["ignored"] += _count_scannable(
                         os.path.join(dirpath, d))
