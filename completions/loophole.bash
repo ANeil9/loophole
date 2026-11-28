@@ -13,7 +13,7 @@ _loophole() {
     local cur prev sub
     local -a flags=(
         -h --help
-        --json --sarif --format --annotations --fix-dry --severity --exclude --no-color
+        --json --sarif --format --annotations --fix-dry --severity --exclude --max-size --no-color
         --config --baseline --write-baseline --html --junit --gitlab --cache
         --rules --explain
     )
