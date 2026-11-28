@@ -1226,6 +1226,30 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(base)
 
+    def test_baseline_single_file_root(self):
+        """A scan root that is a single file keeps its filename in the
+        baseline key, so a baseline from a.py must not hide the same
+        finding in b.py."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as d:
+            a = os.path.join(d, "a.py")
+            b = os.path.join(d, "b.py")
+            for p in (a, b):
+                with open(p, "w") as fh:
+                    fh.write(vuln)
+            base = os.path.join(d, "base.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", a,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            _, findings = scan(a, "--baseline", base)
+            self.assertEqual(findings, [],
+                             "baseline did not suppress its own file")
+            _, findings = scan(b, "--baseline", base)
+            self.assertEqual(len(findings), 1,
+                             "baseline from a.py hid a finding in b.py")
+
     def test_config_parser_edge_cases(self):
         """Issue #51: a broken .loophole.json warns on stderr and is
         ignored — the scan still completes with the same findings and

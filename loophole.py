@@ -4219,6 +4219,8 @@ def _baseline_path(path, root):
         rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
     except ValueError:  # paths on different drives (Windows)
         rel = path
+    if rel == os.curdir:  # the scan root is the file itself
+        rel = os.path.basename(path)
     return rel.replace(os.sep, "/")
 
 
