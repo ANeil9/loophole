@@ -230,7 +230,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (63)
+## Rules (62)
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -253,7 +253,6 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
 | <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
-| <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
 | <a name="rule-rand001"></a>RAND001 | medium | `Math.random()` for tokens/secrets (JS) |
 | <a name="rule-rand002"></a>RAND002 | medium | `random` module for secrets (Python) |
 | <a name="rule-rand003"></a>RAND003 | medium | `math/rand` for secrets (Go; `crypto/rand` aware) |
@@ -433,6 +432,21 @@ directories, and the count appears as `ignored` in the JSON summary
 (`summary.ignored`) and on the terminal. `--exclude` and the config
 `exclude` keep working and combine with the ignore file. Removing
 `.loopholeignore` restores the skipped findings.
+
+## Binary and oversized files
+
+Files are skipped before any rule runs when they are binary (a NUL
+byte in the first 8 KB) or larger than `--max-size` kilobytes
+(default 1024 KB; `0` disables the size cap):
+
+```bash
+python3 loophole.py scan ./src --max-size 512
+```
+
+Skipped files are counted separately from `.loopholeignore` skips:
+the count appears as `skipped` in the JSON summary
+(`summary.skipped`) and on the terminal. Skipping happens before
+the cache lookup, so a skipped file is never hashed or cached.
 
 ## Baseline
 
