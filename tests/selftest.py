@@ -1196,6 +1196,16 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(findings, [],
                              "baseline did not suppress known findings")
             self.assertEqual(code, 0)
+
+            sys.path.insert(0, ROOT)
+            import loophole
+            direct_findings = loophole.scan_file(target)
+            loophole.write_baseline(direct_findings, base)
+            code, findings = scan(target, "--baseline", base)
+            self.assertEqual(findings, [],
+                             "rootless baseline did not match its original "
+                             "path spelling")
+            self.assertEqual(code, 0)
         finally:
             os.unlink(base)
 
@@ -1257,6 +1267,10 @@ class TestFixtures(unittest.TestCase):
                  "--write-baseline", base, "--no-color"],
                 capture_output=True, text=True, cwd=ROOT)
             self.assertEqual(proc.returncode, 0)
+            with open(base) as fh:
+                data = json.load(fh)
+            self.assertTrue(all(entry["normalized_path"] == "a.py"
+                                for entry in data["entries"]))
             _, findings = scan(a, "--baseline", base)
             self.assertEqual(findings, [],
                              "baseline did not suppress its own file")

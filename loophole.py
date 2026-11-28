@@ -4212,17 +4212,27 @@ def write_gitlab(findings, out_path):
 _BASELINE_FORMAT = 2
 
 
-def _baseline_path(path, root):
-    """Root-relative, forward-slash form of a finding path, so the same
-    tree scanned as `proj`, `./proj` or an absolute path gives one key."""
-    try:
-        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
-    except ValueError:  # paths on different drives (Windows)
-        rel = path
-    if rel == os.curdir:  # the scan root is the file itself
-        rel = os.path.basename(path)
-    return rel.replace(os.sep, "/")
+def _baseline_path(path, root=None):
+    """Normalize a finding path for baseline storage and comparison.
 
+    With a scan root, return a root-relative path. A single-file root is
+    normalized against its containing directory so its filename is kept.
+    Without a root, normalize the supplied spelling; callers can still use
+    that baseline with the same path spelling, while passing root enables
+    portable root-relative matching.
+    """
+    if root is None:
+        rel = os.path.normpath(path)
+    else:
+        abs_path = os.path.abspath(path)
+        abs_root = os.path.abspath(root)
+        if os.path.isfile(abs_root):
+            abs_root = os.path.dirname(abs_root)
+        try:
+            rel = os.path.relpath(abs_path, abs_root)
+        except ValueError:  # paths on different drives (Windows)
+            rel = path
+    return rel.replace(os.sep, "/")
 
 def _baseline_root(roots):
     """Return a stable common root for a one- or multi-path scan."""
@@ -4236,11 +4246,16 @@ def _baseline_root(roots):
 
 def _baseline_key(f, root=None):
     # snippet (not just line) so a finding survives small line shifts
-    path = _baseline_path(f.path, root) if root is not None else f.path
+    path = _baseline_path(f.path, root)
     return (f.rule_id, path, f.snippet)
 
 
-def write_baseline(findings, out_path, root):
+def write_baseline(findings, out_path, root=None):
+    """Write a baseline, using root-relative keys when root is provided.
+
+    A rootless call normalizes each finding's existing path spelling; the
+    scanner also checks that normalized path for compatibility.
+    """
     data = {
         "tool": "loophole",
         "version": VERSION,
@@ -4260,9 +4275,10 @@ def write_baseline(findings, out_path, root):
 def load_baseline(path):
     """Return the set of (rule_id, path, snippet) keys in a baseline.
 
-    Paths are root-relative (format 2). Older baselines stored the raw
-    spelling of the scan root, so they would silently match nothing;
-    reject them instead."""
+    Format 2 entries prefer normalized_path. Root-aware entries are
+    relative to the scan root; rootless entries retain a normalized form of
+    the original finding path. Older baselines lack the format marker and
+    are rejected because their paths are not comparable safely."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     baseline_format = data.get("format", 1)
@@ -4488,7 +4504,8 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         findings = [f for f in findings
-                    if _baseline_key(f, baseline_root) not in known]
+                    if (_baseline_key(f, baseline_root) not in known and
+                        _baseline_key(f) not in known)]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
