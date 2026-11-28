@@ -127,3 +127,10 @@ app.get('/timer', (req, res) => {
   setTimeout("run(" + x + ")", 10); // EVAL002 (dynamic)
   res.send('ok');
 });
+
+app.get('/find', (req, res) => {
+  const re = new RegExp(req.query.q); // REDOS002 (tainted)
+  const re2 = new RegExp('^' + req.query.q + '$'); // REDOS002 (concatenated)
+  const re3 = new RegExp(`^${req.query.q}$`); // REDOS002 (interpolated)
+  res.send(String(re.test('x') || re2.test('y') || re3.test('z')));
+});
