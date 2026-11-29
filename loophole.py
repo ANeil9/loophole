@@ -3794,7 +3794,90 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 65 rules
+# XSS006 — Python template escaping bypasses (mark_safe / Markup / |safe /
+# autoescape off)
+# ---------------------------------------------------------------------------
+
+_XSS006_WHY = ("mark_safe() / Markup() mark a string as trusted HTML, "
+               "switching off Django / Jinja2 / Flask automatic escaping. "
+               "Anything user-controlled flowing into them is "
+               "stored/reflected XSS — the same hole as innerHTML (XSS001) "
+               "through a Python door.")
+_XSS006_FIX = ("Pass the value to the template as plain data and let the "
+               "engine escape it; only wrap strings you fully control in "
+               "mark_safe() / Markup(), or escape first with escape() / "
+               "html.escape().")
+_XSS006_SAFE_WHY = ("The |safe filter tells Jinja2 / Django to skip "
+                    "escaping for this value, so anything user-controlled "
+                    "in the filtered expression reaches the page raw: "
+                    "stored/reflected XSS.")
+_XSS006_SAFE_FIX = ("Drop the |safe filter and let the template engine "
+                    "escape the value; if HTML is unavoidable, sanitize "
+                    "it first (e.g. bleach) and only then mark it safe.")
+_XSS006_AUTO_WHY = ("autoescape=False turns off Jinja2's automatic HTML "  # loophole: skip=XSS006
+                    "escaping for the whole environment, so every value "
+                    "rendered through it reaches the page raw — one "
+                    "forgotten escape anywhere is stored/reflected XSS.")
+_XSS006_AUTO_FIX = ("Leave autoescaping on (the default); only disable it "
+                    "for templates that render plain text, never HTML.")
+
+
+def rule_XSS006(ctx):
+    """mark_safe() / Markup() on dynamic values, Jinja |safe on dynamic
+    expressions, and Jinja autoescape disabled (py)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        # mark_safe(...) / Markup(...): flag anything that is not a  # loophole: skip=XSS006
+        # static string literal. A tainted argument is the clearest
+        # case, but the bypass itself is the hole — a non-literal
+        # variable, concatenation, %-formatting or f-string is just
+        # as injectable, mirroring how XSS005 treats Go template.HTML.
+        # escape()-wrapped values are the safe idiom and stay silent.
+        for func in (r"\bmark_safe", r"\bMarkup"):
+            args = call_args(line, func)
+            if args is None:
+                continue
+            first = _first_arg(args).strip()
+            if not first:
+                continue
+            lit = re.sub(r"^[rRbBuU]{1,2}(?=[\"'])", "", first)
+            if is_single_string_literal(lit):
+                continue  # static HTML string: safe
+            if re.search(r"\bescape\s*\(", first):
+                continue  # escape()-wrapped: the safe idiom
+            taint_var, taint_src = ctx.flow(first, i)
+            out.append(ctx.hit(
+                "XSS006", "high",
+                "Template escaping bypass via mark_safe() / Markup()", i,
+                _XSS006_WHY, _XSS006_FIX,
+                taint=_taint_note(taint_var, taint_src, "mark_safe")))
+            break
+        # Jinja/Django |safe inside a template string: flag when the
+        # filtered expression is not a literal — {{ name|safe }} renders  # loophole: skip=XSS006
+        # the value raw. (Only template expressions are matched, so a
+        # stray "|safe" in other code stays silent.)
+        for m in re.finditer(r"\{\{([^{}]*?)\|\s*safe\b", line):
+            expr = m.group(1).strip()
+            if is_single_string_literal(expr):
+                continue  # literal filtered value: safe
+            taint_var, taint_src = ctx.flow(expr, i)
+            out.append(ctx.hit(
+                "XSS006", "high",
+                "Jinja |safe filter disables escaping", i,
+                _XSS006_SAFE_WHY, _XSS006_SAFE_FIX,
+                taint=_taint_note(taint_var, taint_src, "|safe")))
+        # autoescape=False in a Jinja Environment: a medium heuristic  # loophole: skip=XSS006
+        # even without visible data flow — the whole environment stops
+        # escaping.
+        if re.search(r"\bautoescape\s*=\s*False\b", line):
+            out.append(ctx.hit(
+                "XSS006", "medium", "Jinja autoescape disabled", i,
+                _XSS006_AUTO_WHY, _XSS006_AUTO_FIX))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule registry — 66 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -3864,6 +3947,7 @@ RULES = [
     ("XXE002", ("js",), rule_XXE002),
     ("XSS005", ("js", "go"), rule_XSS005),
     ("DESER002", ("js", "py"), rule_DESER002),
+    ("XSS006", ("py",), rule_XSS006),
 ]
 
 
@@ -3995,7 +4079,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 65 rules, fired or not) stays fast. Returns {} when the file
+    all 66 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
