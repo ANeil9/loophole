@@ -96,3 +96,11 @@ try {
 } catch (Exception $e) {
     echo $e->getMessage(); // ERR001
 }
+
+// --- Issue #86: extract() / parse_str() on request data ---
+extract($_POST); // EVAL003 (direct superglobal)
+$input = $_GET; // tainted
+extract($input); // EVAL003 (tainted var)
+parse_str($_SERVER['QUERY_STRING']); // EVAL003 (one-arg, query string)
+$qs = $_SERVER['QUERY_STRING']; // tainted query string
+parse_str($qs); // EVAL003 (tainted var)

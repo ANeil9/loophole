@@ -59,3 +59,8 @@ $uid = (int) $_GET['id'];
 $users->find(['_id' => $uid]);
 $users->updateOne(['age' => (int) $_POST['age']], ['$set' => ['seen' => true]]);
 
+
+// --- Issue #86: safe counterparts (must stay silent) ---
+parse_str($query, $out); // EVAL003-safe: second argument captures into array
+$row = ['id' => 7, 'name' => 'alice'];
+extract($row); // EVAL003-safe: local array, not request-tainted
