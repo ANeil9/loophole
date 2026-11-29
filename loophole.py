@@ -4025,7 +4025,12 @@ def explain_rule(rule_id):
 
 _SKIP_RE = re.compile(r"loophole\s*:\s*(?:skip|ignore)\b(.*)",
                       re.IGNORECASE)
-_RULE_ID_TOKEN = re.compile(r"[A-Za-z]{2,}\d{3}")
+# Rule ids are LETTERS+DIGITS (SEC001) or underscore-joined words
+# (ACME_CHECK): custom ids need not contain digits, so the token
+# must not require them -- otherwise a digit-less id in skip=
+# matches nothing and _suppressed() falls through to silencing
+# the whole line.
+_RULE_ID_TOKEN = re.compile(r"[A-Z]{2,}(?:_[A-Z0-9]+)+|[A-Z]{2,}[0-9]+")
 
 
 def _suppressed(line, rule_id):
@@ -4185,12 +4190,16 @@ def load_config(explicit_path, root):
               file=sys.stderr)
     elif isinstance(data.get("disable"), list):
         cfg["disable"] = {str(x).upper() for x in data["disable"]}
+    # Load custom rules before the severity block: an override may
+    # target a custom id, and it is not an "unknown rule" (issue #25).
+    cfg["custom_rules"] = _load_custom_rules(data, path)
     if "severity" in data and not isinstance(data["severity"], dict):
         print(f"loophole: warning: config {path}: ignoring invalid "
               f"severity {data['severity']!r} (expected an object)",
               file=sys.stderr)
     elif isinstance(data.get("severity"), dict):
-        known = {r for r, _, _ in RULES}
+        known = {r for r, _, _ in RULES} | \
+            {r["id"] for r in cfg["custom_rules"]}
         for rid, level in data["severity"].items():
             rule = str(rid).upper()
             norm = str(level).strip().lower()
@@ -4204,7 +4213,6 @@ def load_config(explicit_path, root):
                       f"invalid severity {level!r} for rule "
                       f"{rule} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
-    cfg["custom_rules"] = _load_custom_rules(data, path)
     return cfg
 
 
