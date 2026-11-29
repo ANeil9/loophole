@@ -83,6 +83,14 @@ python3 loophole.py scan ./src --severity critical --exclude 'tests/*'
 Exit code is **1** when any critical/high finding exists (CI-friendly),
 **0** otherwise.
 
+Use `--fail-on {critical,high,medium,never}` to change the threshold
+(default: `high`). `--fail-on medium` also fails on medium findings;
+`--fail-on never` always exits **0** (report-only). The threshold compares
+against post-override severities (`.loophole.json`), and suppressed findings
+are excluded. `--severity` only filters what is *reported*; `--fail-on`
+decides what *fails*, so `--severity critical --fail-on medium` reports only
+critical findings but still exits 1 for medium ones. Usage errors still exit 2.
+
 When several paths are given, each root is scanned with its own
 `.loophole.json` and `.loopholeignore`, and all findings are merged into
 the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
@@ -161,9 +169,10 @@ Options (all optional):
 |-------|---------|--------------|
 | `path` | `.` | File or directory to scan |
 | `severity` | `medium` | Minimum severity to report: `critical`, `high` or `medium` |
+| `fail-on` | `high` | Lowest severity that fails the scan: `critical`, `high`, `medium` or `never` (report-only). `severity` still controls which findings are reported |
 | `exclude` | — | Comma-separated directory names to skip |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
-| `fail-on-findings` | `true` | Fail the step when critical/high findings exist |
+| `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
 | `python-version` | `3.12` | Python version used to run the scanner |
 
 Example — scan only `src`, never block the build:

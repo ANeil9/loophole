@@ -75,7 +75,7 @@ class Finding:
     """One detected loophole."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint")
+                 "why", "fix", "taint", "_threshold_severity")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
                  why, fix, taint=None):
@@ -88,6 +88,7 @@ class Finding:
         self.why = why              # why it matters
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
+        self._threshold_severity = severity
 
     def to_dict(self):
         d = {
@@ -4069,6 +4070,7 @@ def scan_file(path, config=None, max_size_kb=None):
     for f in findings:
         if f.rule_id in overrides:
             f.severity = overrides[f.rule_id]
+            f._threshold_severity = f.severity
     # honor inline suppressions:  # loophole: skip  /  loophole:ignore ID
     findings = [f for f in findings
                 if not _suppressed(lines[f.line - 1], f.rule_id)]
@@ -4210,13 +4212,16 @@ def _dedupe_findings(findings):
     keys are (rule_id, path, snippet), so non-duplicate findings keep
     exactly the same keys as before.
     """
-    seen = set()
+    seen = {}
     deduped = []
     for f in findings:
         key = (f.path, f.line, f.rule_id, f.title, f.snippet, f.taint)
         if key in seen:
+            existing = deduped[seen[key]]
+            if SEV_ORDER[f.severity] < SEV_ORDER[existing._threshold_severity]:
+                existing._threshold_severity = f.severity
             continue
-        seen.add(key)
+        seen[key] = len(deduped)
         deduped.append(f)
     return deduped
 
@@ -4920,6 +4925,12 @@ def build_parser():
                    choices=["critical", "high", "medium"],
                    help="minimum severity to display: "
                         "critical, high or medium (default: medium)")
+    s.add_argument("--fail-on", default=None, dest="fail_on",
+                   choices=["critical", "high", "medium", "never"],
+                   help="exit 1 when a finding at or above this severity "
+                        "survives filtering (default: high); 'never' "
+                        "always exits 0. Affects the exit code only, not "
+                        "what --severity reports")
     s.add_argument("--exclude", default="",
                    help="comma-separated dir names to skip")
     s.add_argument("--max-size", type=int, default=1024, metavar="KB",
@@ -4958,6 +4969,8 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.fail_on_explicit = args.fail_on is not None
+    args.fail_on = args.fail_on or "high"
     # each CLI run counts its own rule exceptions (issue #103)
     _rule_errors.clear()
 
@@ -5083,7 +5096,11 @@ def main(argv=None):
                 continue
         print_fix_dry(findings, files_lines)
 
-    bad = any(f.severity in ("critical", "high") for f in findings)
+    if args.fail_on == "never":
+        return 0
+    bad = any(SEV_ORDER[f._threshold_severity if args.fail_on_explicit
+                         else f.severity] <= SEV_ORDER[args.fail_on]
+              for f in findings)
     return 1 if bad else 0
 
 
