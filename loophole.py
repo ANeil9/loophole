@@ -967,7 +967,7 @@ def _sqli_php(ctx):
         # mysqli_query($conn, $sql): the query may be the 2nd arg
         taint_var, taint_src = ctx.flow(args, i)
         formatted_hit = any(word_in(args, v) for v in ctx.formatted)
-        if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)
+        if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)  # loophole: skip=REDOS002
                 or formatted_hit):
             out.append(ctx.hit("SQLI004", "high",
                                "SQL injection via string concat (PHP)", i,
@@ -1686,7 +1686,7 @@ def rule_EVAL002(ctx):
         # arrow function is the normal modern usage and must stay silent.
         for name in ("setTimeout", "setInterval"):
             for i, line in enumerate(ctx.lines, 1):
-                m = re.search(r"\b" + name + r"\s*\(", line)
+                m = re.search(r"\b" + name + r"\s*\(", line)  # loophole: skip=REDOS002
                 if not m:
                     continue
                 args = call_args(line, r"\b" + name)
@@ -1736,7 +1736,7 @@ def rule_EVAL003(ctx):
         for i, line in enumerate(ctx.lines, 1):
             # Skip method/static calls ($obj->extract(), Foo::extract()):
             # only the global function imports into the local scope.
-            if re.search(r"(->|::)\s*" + name + r"\s*\(", line):
+            if re.search(r"(->|::)\s*" + name + r"\s*\(", line):  # loophole: skip=REDOS002
                 continue
             # Every extract()/parse_str() call starting on this line,
             # with its full argument list even when the call spans lines.
@@ -2738,15 +2738,71 @@ def rule_REDOS001(ctx):
 # ---------------------------------------------------------------------------
 
 # Recognisable regex-escaping helpers: wrapping the user input in one of
-# these is the safe idiom and stays silent (issue #92).
+# these is the safe idiom and stays silent (issue #92). Python's is
+# re.escape() (issue #160).
 _ESCAPE_REGEXP_HELPERS = re.compile(
     r"(?:escapeRegExp|escapeRegex|escapeRegexp|escapeStringRegexp|"
     r"escapeRegExpString|RegExp\.escape)\s*\(")
+_RE_ESCAPE_HELPER = re.compile(r"\bre\.escape\s*\(")
+
+# re.<func> calls whose first argument is the regex pattern — the same
+# function set REDOS001 already uses for its _REDOS_CONTEXT["py"].
+_REDOS_PY_FUNCS = r"\bre\.(compile|match|search|fullmatch|findall|sub)"
 
 
 def rule_REDOS002(ctx):
-    """new RegExp() constructed from user input (JS/TS)."""
+    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python)."""
     out = []
+    if ctx.lang == "py":
+        for i, line in enumerate(ctx.lines, 1):
+            m = re.search(_REDOS_PY_FUNCS + r"\s*\(", line)
+            if not m:
+                continue
+            args = call_args(line, _REDOS_PY_FUNCS)
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            f = first.strip()
+            if not f:
+                continue
+            # A literal pattern is always clean — but is_string_literal()
+            # is fooled by concatenation, so use the strict check. An
+            # f-string (f"...{x}...") is not a single literal either:
+            # is_single_string_literal() leaves its `f` prefix behind.
+            # Raw/bytes literals (r"...", rb'...') are plain literals too,
+            # but their prefix also defeats that check — and the `{n,m}`
+            # quantifiers inside them would then trip the `{` dynamic
+            # check below. Strip a non-f prefix before testing.
+            lit = re.sub(r"^[rRbBuU]{1,2}(?=[\"'])", "", f)
+            if is_single_string_literal(lit):
+                continue
+            if _RE_ESCAPE_HELPER.search(f):
+                continue  # re.escape()-wrapped: the safe idiom
+            taint_var, taint_src = ctx.flow(f)
+            # f-string interpolation ({...}), %-formatting (%s) and
+            # .format() placeholders are all `{...}` in the raw text, so
+            # one `{` check covers them. (A tainted argument still fires
+            # through ctx.flow above, placeholder or not.)
+            dynamic = (
+                taint_var is not None or taint_src is not None
+                or re.search(r"\+\s*['\"`]|['\"`]\s*\+|\{|%[sd]", f)
+                is not None
+            )
+            if not dynamic:
+                continue
+            out.append(ctx.hit(
+                "REDOS002", "high", "RegExp built from user input", i,
+                "Building a regular expression out of request data hands the "
+                "attacker control of a program that runs against server-side "
+                "strings: a crafted pattern can cause catastrophic backtracking "
+                "(ReDoS) or match far more than intended.",
+                "Validate the input against an allowlist, or escape it with "
+                "re.escape() before passing it to re.compile() / re.search() "
+                "and friends.",
+                taint=_taint_note(taint_var, taint_src, f"re.{m.group(1)}()")))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\bnew\s+RegExp\s*\(", line)
         if not m:
@@ -3783,7 +3839,7 @@ RULES = [
     ("CSRF001", ("js", "py"), rule_CSRF001),
     ("UPL001", ("js", "py", "php"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
-    ("REDOS002", ("js",), rule_REDOS002),
+    ("REDOS002", ("js", "py"), rule_REDOS002),
     ("JWT002", ("js", "py", "php"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
