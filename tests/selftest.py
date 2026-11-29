@@ -247,7 +247,7 @@ EXPECTED = {
                    "PATH001", "EVAL001", "RAND002", "CRY001", "CRY002",
                    "AUTH001", "DBG001", "ERR001",
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
-                   "CSRF001", "UPL001", "REDOS001", "JWT002", "TLS002",
+                   "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001"},
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
@@ -349,10 +349,10 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 40)
+        self.assertEqual(len(lines), 44)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 28)
+        self.assertEqual(len(errors), 32)
         self.assertEqual(len(warnings), 12)
         for line in lines:
             self.assertRegex(
@@ -386,7 +386,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 28)
+        self.assertEqual(len(lines), 32)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_annotations_flag_alias(self):

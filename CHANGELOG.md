@@ -16,6 +16,12 @@ All notable changes to Loophole are documented here.
   attacker control of the regex — ReDoS and pattern injection. Literal
   patterns and `escapeRegExp()`-wrapped constructions stay clean.
 
+- **REDOS002 (Python)** — ported from JavaScript (fixes #160): `re.compile()`,
+  `re.match()`, `re.search()`, `re.fullmatch()`, `re.findall()` and `re.sub()`
+  built from user input — a tainted, concatenated, interpolated or
+  `%`-formatted pattern hands the attacker control of the regex. Literal
+  patterns and `re.escape()`-wrapped constructions stay clean.
+
 - **EVAL003 (PHP)** — flags `extract()` on request-tainted data and
   one-argument `parse_str()` on request data (fixes #86): keys from
   `$_GET`/`$_POST`/`$_REQUEST`/`$_COOKIE`/`$_FILES`, `php://input`,

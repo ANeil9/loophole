@@ -119,6 +119,13 @@ def upload():
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # REDOS001-safe
 
 
+# re.escape() wraps the user pattern — the safe idiom (REDOS002-safe, issue #160).
+def search_users_safe(request):
+    pattern = request.args.get("pattern")
+    rx = re.compile(re.escape(pattern))
+    return [u for u in ["alice", "bob"] if rx.search(u)]
+
+
 # --- Issue #6: Django / FastAPI taint sources (safe counterparts) ---
 # Django: tainted input used only as a query parameter, never in the SQL text.
 def django_get_user_safe(request):
