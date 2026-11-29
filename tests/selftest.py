@@ -239,26 +239,26 @@ EXPECTED = {
                    "ERR001", "RAND001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
-                   "LDAP001", "CSRF001", "HDR001", "DESER001"},
+                   "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "py_vuln.py": {"SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
                    "PATH001", "EVAL001", "RAND002", "CRY001", "CRY002",
-                   "AUTH001", "DBG001",
+                   "AUTH001", "DBG001", "ERR001",
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001"},
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
-                   "HDR001", "CRY005"},
+                   "HDR001", "CRY005", "ERR001", "CORS001"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "TLS002", "CRY005", "LOG001", "LDAP001",
-                     "RAND004", "JWT001", "JWT002", "NOSQL001"},
+                     "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -349,11 +349,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 37)
+        self.assertEqual(len(lines), 38)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
         self.assertEqual(len(errors), 26)
-        self.assertEqual(len(warnings), 11)
+        self.assertEqual(len(warnings), 12)
         for line in lines:
             self.assertRegex(
                 line,

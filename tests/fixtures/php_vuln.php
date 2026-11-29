@@ -87,3 +87,12 @@ $users = (new MongoDB\Client('mongodb://localhost'))->app->users;
 $users->findOne(['user' => $_POST['u']]); // NOSQL001 (operator injection via superglobal array)
 $users->find(['$where' => $_GET['js']]); // NOSQL001 ($where from request)
 
+// --- Issue #97: ERR001 error leak + CORS001 wildcard + DBG001 debug mode ---
+header("Access-Control-Allow-Origin: *"); // CORS001
+ini_set('display_errors', '1'); // DBG001
+
+try {
+    risky();
+} catch (Exception $e) {
+    echo $e->getMessage(); // ERR001
+}

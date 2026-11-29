@@ -119,3 +119,14 @@ func main() {
 	http.HandleFunc("/bio", renderBio)
 	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
 }
+
+// --- Issue #97: ERR001 error leak + CORS001 wildcard origin ---
+func handleErr(w http.ResponseWriter, r *http.Request, err error) {
+	http.Error(w, err.Error(), http.StatusInternalServerError) // ERR001
+}
+
+var corsConfig = struct {
+	AllowedOrigins []string
+}{
+	AllowedOrigins: []string{"*"}, // CORS001
+}
