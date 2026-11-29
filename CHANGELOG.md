@@ -39,6 +39,13 @@ All notable changes to Loophole are documented here.
 
 ### Taint & coverage
 
+- **CRY005 (Go)** — zero-IV CBC and DES now flagged (fixes #83):
+  `cipher.NewCBCEncrypter`/`NewCBCDecrypter` with an inline
+  `make([]byte, ...)` IV or a `make([]byte, ...)` IV variable that is
+  never filled from `crypto/rand`, and `des.NewCipher` /
+  `des.NewTripleDESCipher` use. CBC with an IV filled via
+  `io.ReadFull(rand.Reader, iv)` or `rand.Read(iv)` stays clean.
+
 - **DESER001 (PHP)** — `unserialize()` is now taint-aware (fixes #10):
   input from a request superglobal (`$_GET`/`$_POST`/`$_REQUEST`/
   `$_COOKIE`/`$_FILES`, `php://input`) or a variable assigned from one
