@@ -650,6 +650,14 @@ class TestFixtures(unittest.TestCase):
                 kw.get("why", "why"), kw.get("fix", "fix"),
                 kw.get("taint"))
         dup = mk()
+        less_severe = mk(severity="medium")
+        more_severe = mk(severity="critical")
+        merged = loophole._dedupe_findings([less_severe, more_severe])
+        self.assertEqual(len(merged), 1,
+                         "overlapping roots should still report one finding")
+        self.assertIs(merged[0], less_severe)
+        self.assertEqual(merged[0].severity, "critical",
+                         "duplicate findings must retain their highest severity")
         deduped = loophole._dedupe_findings([
             dup,
             mk(rule_id="SEC002"),            # different rule: kept
@@ -1253,26 +1261,43 @@ class TestFixtures(unittest.TestCase):
             with open(os.path.join(d, ".loophole.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "medium"}}, fh)
 
-            def code(*extra):
+            def scan(path, *extra):
+                env = os.environ.copy()
+                env["PYTHONIOENCODING"] = "utf-8"
                 proc = subprocess.run(
-                    [sys.executable, SCANNER, "scan", d, "--no-color",
+                    [sys.executable, SCANNER, "scan", path, "--no-color",
                      *extra],
-                    capture_output=True, text=True, cwd=ROOT)
-                return proc.returncode
+                    capture_output=True, text=True, cwd=ROOT, env=env)
+                self.assertNotIn("Traceback", proc.stderr)
+                return proc
 
-            self.assertEqual(code(), 0, "default should ignore medium")
-            self.assertEqual(code("--fail-on", "medium"), 1,
+            proc = scan(d)
+            self.assertEqual(proc.returncode, 0, "default should ignore medium")
+            self.assertIn("SEC001", proc.stdout,
+                          "default scan should report the medium finding")
+            proc = scan(d, "--fail-on", "medium")
+            self.assertEqual(proc.returncode, 1,
                              "--fail-on medium should fail on medium")
-            self.assertEqual(code("--fail-on", "high"), 0)
-            self.assertEqual(code("--fail-on", "never"), 0)
+            self.assertIn("SEC001", proc.stdout,
+                          "threshold failure must come from a finding")
+            self.assertIn("Loophole found", proc.stdout)
+            self.assertEqual(scan(d, "--fail-on", "high").returncode, 0)
+            self.assertEqual(scan(d, "--fail-on", "never").returncode, 0)
+
+        clean = os.path.join(FIX, "py_clean.py")
+        for threshold in ("critical", "high", "medium", "never"):
+            proc = scan(clean, "--fail-on", threshold)
+            self.assertEqual(proc.returncode, 0,
+                             f"clean fixture should pass --fail-on {threshold}")
+            self.assertIn("No loopholes found", proc.stdout)
 
         target = os.path.join(FIX, "py_vuln.py")
-        proc = subprocess.run(
-            [sys.executable, SCANNER, "scan", target,
-             "--fail-on", "critical", "--no-color"],
-            capture_output=True, text=True, cwd=ROOT)
+        proc = scan(target, "--fail-on", "critical")
         self.assertEqual(proc.returncode, 1,
                          "critical fixture should fail --fail-on critical")
+        self.assertIn("Loophole found", proc.stdout)
+        self.assertIn("CMD002", proc.stdout,
+                      "critical threshold failure must be caused by a finding")
 
     def test_severity_validation(self):
         """An unsupported --severity fails fast with a clean CLI error
@@ -2225,6 +2250,31 @@ class TestMultipleScanPaths(unittest.TestCase):
                     f"SEC001 must fire for the shared file under "
                     f"roots {roots}: root order must not hide it")
 
+    def test_overlapping_roots_keep_highest_duplicate_severity(self):
+        """A stronger override on a later overlapping root must still
+        make the default high threshold fail after deduplication."""
+        with tempfile.TemporaryDirectory() as base:
+            shared = os.path.join(base, "shared")
+            os.mkdir(shared)
+            with open(os.path.join(shared, "app.py"), "w") as fh:
+                fh.write(self.VULN_A)
+            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "medium"}}, fh)
+            with open(os.path.join(shared, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "critical"}}, fh)
+
+            code, report = scan_many([base, shared])
+            findings = [f for f in report["findings"]
+                        if f["rule_id"] == "SEC001"
+                        and f["path"].endswith(
+                            os.path.join("shared", "app.py"))]
+            self.assertEqual(len(findings), 1,
+                             "the overlapping file should produce one finding")
+            self.assertEqual(findings[0]["severity"], "critical",
+                             "deduplication should retain the strongest severity")
+            self.assertEqual(code, 1,
+                             "a duplicate critical finding must fail the default threshold")
+
     def test_symlink_spellings_both_scanned(self):
         """Within one root, a file and a symlink to it are both
         reported: a single-path scan listed both spellings before
@@ -2348,6 +2398,19 @@ class TestShellCompletions(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0,
                          f"bash -n failed: {proc.stderr}")
+
+    def test_bash_equals_completion_offers_fail_on_choices(self):
+        completion = self._completion_text(
+            "completions/loophole.bash").replace("\r\n", "\n")
+        script = (
+            completion + '\nCOMP_WORDS=(loophole scan --fail-on=); '
+            'COMP_CWORD=2; _loophole; printf "%s\\n" "${COMPREPLY[@]}"'
+        )
+        proc = subprocess.run(
+            ["bash"], input=script.encode("utf-8"), capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertEqual(proc.stdout.decode("utf-8").splitlines(),
+                         ["critical", "high", "medium", "never"])
 
     @unittest.skipUnless(shutil.which("zsh"), "zsh not installed")
     def test_zsh_completion_syntax(self):

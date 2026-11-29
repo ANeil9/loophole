@@ -169,9 +169,10 @@ Options (all optional):
 |-------|---------|--------------|
 | `path` | `.` | File or directory to scan |
 | `severity` | `medium` | Minimum severity to report: `critical`, `high` or `medium` |
+| `fail-on` | `high` | Lowest severity that fails the scan: `critical`, `high`, `medium` or `never` (report-only). `severity` still controls which findings are reported |
 | `exclude` | — | Comma-separated directory names to skip |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
-| `fail-on-findings` | `true` | Fail the step when critical/high findings exist |
+| `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
 | `python-version` | `3.12` | Python version used to run the scanner |
 
 Example — scan only `src`, never block the build:

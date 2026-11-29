@@ -28,6 +28,9 @@ _loophole() {
             --severity)
                 COMPREPLY=( $(compgen -W "critical high medium" -- "$val") )
                 ;;
+            --fail-on)
+                COMPREPLY=( $(compgen -W "critical high medium never" -- "$val") )
+                ;;
             --format)
                 COMPREPLY=( $(compgen -W "text annotations" -- "$val") )
                 ;;

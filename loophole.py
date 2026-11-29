@@ -4210,13 +4210,16 @@ def _dedupe_findings(findings):
     keys are (rule_id, path, snippet), so non-duplicate findings keep
     exactly the same keys as before.
     """
-    seen = set()
+    seen = {}
     deduped = []
     for f in findings:
         key = (f.path, f.line, f.rule_id, f.title, f.snippet, f.taint)
         if key in seen:
+            existing = deduped[seen[key]]
+            if SEV_ORDER[f.severity] < SEV_ORDER[existing.severity]:
+                existing.severity = f.severity
             continue
-        seen.add(key)
+        seen[key] = len(deduped)
         deduped.append(f)
     return deduped
 
