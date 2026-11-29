@@ -3,12 +3,14 @@ package main
 
 import (
 	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"math/big"
 	"net/http"
@@ -41,6 +43,21 @@ func strongCrypto(key []byte) {
 	if _, err := rand.Read(iv); err != nil { // random IV
 		return
 	}
+}
+
+func encryptSafe(key, plaintext []byte) []byte {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil
+	}
+	iv := make([]byte, aes.BlockSize)
+	if _, err := io.ReadFull(rand.Reader, iv); err != nil { // CRY005-safe: random IV
+		return nil
+	}
+	enc := cipher.NewCBCEncrypter(block, iv)
+	out := make([]byte, len(plaintext))
+	enc.CryptBlocks(out, plaintext)
+	return out
 }
 
 func makeToken() string {

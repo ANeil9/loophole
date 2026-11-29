@@ -2,6 +2,8 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/des"
 	"crypto/tls"
 	"database/sql"
@@ -34,10 +36,27 @@ func runIt(userCmd string) {
 }
 
 func weakCrypto() {
-	block, _ := des.NewCipher([]byte("12345678")) // CRY003
+	block, _ := des.NewCipher([]byte("12345678")) // CRY003 + CRY005
 	_ = block
 	iv := []byte("0123456789abcdef") // CRY004 hardcoded IV
 	_ = iv
+}
+
+func encryptZeroIV(key, plaintext []byte) []byte {
+	block, _ := aes.NewCipher(key)
+	enc := cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize)) // CRY005 zero IV
+	out := make([]byte, len(plaintext))
+	enc.CryptBlocks(out, plaintext)
+	return out
+}
+
+func encryptZeroIVVar(key, plaintext []byte) []byte {
+	block, _ := aes.NewCipher(key)
+	iv := make([]byte, aes.BlockSize)
+	enc := cipher.NewCBCEncrypter(block, iv) // CRY005 zero IV via variable
+	out := make([]byte, len(plaintext))
+	enc.CryptBlocks(out, plaintext)
+	return out
 }
 
 func makeToken() string {

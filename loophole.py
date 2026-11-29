@@ -2548,8 +2548,70 @@ def rule_TLS002(ctx):
 # CRY005 — ECB mode / zero or static IV beyond CRY004's literal patterns
 # ---------------------------------------------------------------------------
 
+# Go zero-IV shapes: a zero slice assigned to a variable, later filled from
+# crypto/rand (io.ReadFull(rand.Reader, iv) / rand.Read(iv)), and the CBC
+# call sites that consume an IV.
+_CRY005_GO_ZERO_IV_ASSIGN = re.compile(
+    r"^\s*(?:var\s+)?([A-Za-z_]\w*)\s*(?::=|=)\s*make\s*\(\s*\[\]byte\s*,")
+_CRY005_GO_RAND_FILL = re.compile(
+    r"(?:io\.ReadFull\s*\(\s*rand\.Reader\s*,|rand\.Read\s*\()"
+    r"\s*([A-Za-z_]\w*)")
+_CRY005_GO_CBC_CALL = re.compile(r"NewCBC(Encrypter|Decrypter)\s*\(")
+_CRY005_GO_CBC_IV_ARG = re.compile(
+    r"NewCBC(Encrypter|Decrypter)\s*\(\s*[^,]+,\s*([A-Za-z_]\w*)")
+_CRY005_GO_INLINE_ZERO_IV = re.compile(
+    r"NewCBC(Encrypter|Decrypter)\s*\([^)]*make\s*\(\s*\[\]byte\s*,")
+_CRY005_GO_DES_CALL = re.compile(
+    r"\bdes\.(NewCipher|NewTripleDESCipher)\s*\(")
+
+
+def _rule_CRY005_go(ctx):
+    """Go: zero IV into CBC, or DES cipher use (CRY003's des.NewCipher
+    is also flagged here so the port's DES coverage is explicit)."""
+    why = ("ECB encrypts identical plaintext blocks identically (the famous "
+           "ECB penguin), and a zero or fixed IV destroys CBC/GCM "
+           "confidentiality the same way a hardcoded one does.")
+    fix = ("Generate a fresh random IV per message with "
+           "io.ReadFull(rand.Reader, iv) (crypto/rand), or use AES-GCM "
+           "(cipher.NewGCM) which handles nonces for you. Never encrypt "
+           "with DES.")
+    zero_iv_vars = set()
+    filled_vars = set()
+    for line in ctx.lines:
+        m = _CRY005_GO_ZERO_IV_ASSIGN.search(line)
+        if m:
+            zero_iv_vars.add(m.group(1))
+        m = _CRY005_GO_RAND_FILL.search(line)
+        if m:
+            filled_vars.add(m.group(1))
+    unsafe_iv = zero_iv_vars - filled_vars
+    findings = []
+    for i, line in enumerate(ctx.lines, 1):
+        if _CRY005_GO_DES_CALL.search(line):
+            findings.append(ctx.hit(
+                "CRY005", "medium", "ECB mode or zero/static IV", i, why, fix))
+            continue
+        if not _CRY005_GO_CBC_CALL.search(line):
+            continue
+        # The call may span lines; check this line and the next.
+        window = line
+        if i < len(ctx.lines):
+            window += "\n" + ctx.lines[i]
+        if _CRY005_GO_INLINE_ZERO_IV.search(window):
+            findings.append(ctx.hit(
+                "CRY005", "medium", "ECB mode or zero/static IV", i, why, fix))
+            continue
+        m = _CRY005_GO_CBC_IV_ARG.search(window)
+        if m and m.group(2) in unsafe_iv:
+            findings.append(ctx.hit(
+                "CRY005", "medium", "ECB mode or zero/static IV", i, why, fix))
+    return findings
+
+
 def rule_CRY005(ctx):
     """ECB mode, or a zero/derived-static IV feeding a cipher."""
+    if ctx.lang == "go":
+        return _rule_CRY005_go(ctx)
     pats = {
         "js": [r"(?i)createCipheriv\s*\(\s*['\"][^'\"]*-ecb['\"]",
                r"createCipheriv\s*\([^;)]*Buffer\.alloc\s*\(",
@@ -3367,7 +3429,7 @@ RULES = [
     ("REDOS002", ("js",), rule_REDOS002),
     ("JWT002", ("js", "py", "php"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
-    ("CRY005", ("js", "py", "php"), rule_CRY005),
+    ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
     ("LDAP001", ("js", "py", "php"), rule_LDAP001),
     ("HDR001", ("js", "py", "go"), rule_HDR001),
