@@ -250,7 +250,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (65)
+## Rules (66)
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -319,6 +319,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-xxe002"></a>XXE002 | high | XXE — libxmljs entity expansion enabled (`noent`/`dtdload`) |
 | <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values, Go `text/template` executed into an HTTP response |
 | <a name="rule-deser002"></a>DESER002 | high | `jsonpickle.decode` (Python) / `v8.deserialize` (JS) on dynamic data |
+| <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint
 path (when tracked), *why it matters*, and a *fix suggestion*.
