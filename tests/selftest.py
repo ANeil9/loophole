@@ -564,6 +564,49 @@ class TestFixtures(unittest.TestCase):
         self.assertIn("---", proc.stdout,
                       "--fix-dry printed no diff suggestions")
 
+    def test_fix_dry_cry001_keeps_variable_name(self):
+        src = ("import hashlib\n"
+               "md5_hash = hashlib.md5(password.encode()).hexdigest()\n"
+               "store_user(username, md5_hash)\n")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "a.py")
+            with open(target, "w") as fh:
+                fh.write(src)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--fix-dry", "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+        self.assertNotIn("sha256_hash", proc.stdout,
+                         "--fix-dry renamed the hash variable:\n" + proc.stdout)
+        self.assertIn("md5_hash = hashlib.sha256(password.encode())",
+                      proc.stdout,
+                      "--fix-dry did not suggest hashlib.md5 -> hashlib.sha256")
+
+    def test_fix_dry_cry001_renames_only_function_refs(self):
+        cases = {
+            "a.py": ("import hashlib\n"
+                     "self.md5 = hashlib.md5(password)\n"
+                     "use(self.md5)\n",
+                     "self.md5 = hashlib.sha256(password)"),
+            "a.go": ("package main\n"
+                     "func f() {\n"
+                     "\th := md5.New(); h.Write([]byte(password))\n"
+                     "}\n",
+                     "h := sha256.New(); h.Write([]byte(password))"),
+        }
+        for name, (src, expected) in cases.items():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, name)
+                with open(target, "w") as fh:
+                    fh.write(src)
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", target,
+                     "--fix-dry", "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT)
+            self.assertIn(expected, proc.stdout,
+                          f"--fix-dry did not rewrite {name} correctly:\n"
+                          + proc.stdout)
+
     def test_rules_list(self):
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--rules", "."],

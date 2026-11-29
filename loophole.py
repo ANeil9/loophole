@@ -5288,11 +5288,19 @@ def suggest_fix(finding, lines):
         new = raw.replace("random.random()", "secrets.SystemRandom().random()")
         return raw, new, "needs: import secrets"
     if rid == "CRY001" and "md5" in raw:
-        new = re.sub(r"md5", "sha256", raw)
+        # Only the function reference: hashlib.md5, a package call such as
+        # md5.New(), md5(...), or a 'md5' literal. Never identifiers that
+        # merely contain md5 (md5_hash) or attribute names (self.md5).
+        new = re.sub(r"(?<=hashlib\.)md5\b"
+                     r"|(?<![\w.])md5(?=\s*[.(])"
+                     r"|(?<=['\"])md5(?=['\"])", "sha256", raw)
         return raw, new, ("mechanical rename only — for passwords use "
                          "bcrypt/argon2, not SHA-256")
     if rid == "CRY002" and "sha1" in raw:
-        new = re.sub(r"sha1", "sha256", raw, flags=re.IGNORECASE)
+        new = re.sub(r"(?<=hashlib\.)sha1\b"
+                     r"|(?<![\w.])sha1(?=\s*[.(])"
+                     r"|(?<=['\"])sha1(?=['\"])", "sha256", raw,
+                     flags=re.IGNORECASE)
         return raw, new, ("mechanical rename only — for passwords use "
                          "bcrypt/argon2, not SHA-256")
     if rid == "DBG001" and "debug=True" in raw:
