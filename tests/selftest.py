@@ -987,6 +987,94 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_go_taint_framework_sources(self):
+        """Go taint sources cover gin / chi / mux / headers / body
+        (issue #101): framework request access taints like the stdlib
+        sources, feeding SQLI003, SSRF001 and CMD003 — while same-named
+        methods on non-request objects (db.Query, w.Header) stay silent,
+        and a gin source line does not flag itself as SQLI003."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "package main\n"
+            "var db *sql.DB\n"
+            "func ginSSRF(c *gin.Context) {\n"
+            "    u := c.Query(\"u\")\n"
+            "    http.Get(u)\n"
+            "}\n"
+            "func ginSQL(c *gin.Context) {\n"
+            "    u := c.Query(\"u\")\n"
+            "    db.Query(u)\n"
+            "}\n"
+            "func muxSQL(w http.ResponseWriter, r *http.Request) {\n"
+            "    id := mux.Vars(r)[\"id\"]\n"
+            "    db.Query(id)\n"
+            "}\n"
+            "func chiSQL(w http.ResponseWriter, r *http.Request) {\n"
+            "    id := chi.URLParam(r, \"id\")\n"
+            "    db.Query(id)\n"
+            "}\n"
+            "func headerSQL(w http.ResponseWriter, r *http.Request) {\n"
+            "    h := r.Header.Get(\"X-Forwarded-For\")\n"
+            "    db.Query(h)\n"
+            "}\n"
+            "func cookieSQL(w http.ResponseWriter, r *http.Request) {\n"
+            "    ck := r.Cookie(\"session\")\n"
+            "    db.Query(ck)\n"
+            "}\n"
+            "func bodySQL(w http.ResponseWriter, r *http.Request) {\n"
+            "    body := io.ReadAll(r.Body)\n"
+            "    db.Query(body)\n"
+            "}\n"
+            "func stdlibSSRF(w http.ResponseWriter, r *http.Request) {\n"
+            "    u := r.URL.Query().Get(\"u\")\n"
+            "    http.Get(u)\n"
+            "}\n"
+            "func cmdGin(c *gin.Context) {\n"
+            "    cmd := c.Param(\"cmd\")\n"
+            "    exec.Command(\"sh\", \"-c\", cmd)\n"
+            "}\n"
+            "func cleanDB(w http.ResponseWriter, r *http.Request) {\n"
+            "    q := db.Query(\"u\")\n"
+            "    _ = q\n"
+            "    x := w.Header().Get(\"X-Test\")\n"
+            "    db.Query(x)\n"
+            "    v := db.Query(\"SELECT 1\")\n"
+            "    _ = v\n"
+            "}\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".go", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_rule = {}
+            for f in findings:
+                by_rule.setdefault(f.rule_id, []).append(f)
+            ssrf = sorted(f.line for f in by_rule.get("SSRF001", []))
+            self.assertEqual(ssrf, [5, 33],
+                             "gin c.Query (line 5) and stdlib r.URL.Query "
+                             "(line 33) must both flag SSRF001")
+            self.assertIn("c.Query",
+                          by_rule["SSRF001"][0].taint,
+                          "taint note should name the gin source")
+            sqli = sorted(f.line for f in by_rule.get("SQLI003", []))
+            self.assertEqual(sqli, [9, 13, 17, 21, 25, 29],
+                             "gin/mux/chi/header/cookie/body sources must "
+                             "feed SQLI003, and no source line itself")
+            cmd = by_rule.get("CMD003", [])
+            self.assertEqual(sorted(f.line for f in cmd), [37],
+                             "gin c.Param must feed CMD003")
+            self.assertEqual(cmd[0].severity, "critical",
+                             "sh -c with tainted input is critical")
+            clean_lines = {f.line for f in findings} & set(range(40, 46))
+            self.assertEqual(clean_lines, set(),
+                             "db.Query literals and w.Header must stay "
+                             "silent")
+        finally:
+            os.unlink(path)
+
     def test_ignore_suppression(self):
         """loophole:ignore (space and = forms, plus bare) silences rules."""
         sys.path.insert(0, ROOT)
