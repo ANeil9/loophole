@@ -536,6 +536,17 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         self.assertIn("64 rules total", proc.stdout)
+        total = re.search(r"\b(\d+) rules total\b", proc.stdout)
+        self.assertIsNotNone(total, "--rules output has no rule count")
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
+            action = fh.read()
+        description = re.search(r"^description:.*$", action, re.MULTILINE)
+        self.assertIsNotNone(description, "action.yml has no description")
+        listing_count = re.search(r"\b(\d+) rules\b", description.group())
+        self.assertIsNotNone(listing_count,
+                             "action.yml description has no rule count")
+        self.assertEqual(listing_count.group(1), total.group(1),
+                         "action.yml rule count differs from --rules")
 
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
