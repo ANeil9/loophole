@@ -1442,25 +1442,36 @@ def rule_CRY004(ctx):
 # ---------------------------------------------------------------------------
 
 def rule_EVAL001(ctx):
-    """eval() with dynamic input."""
+    """eval() / exec() / compile() with dynamic input (exec/compile: Python only)."""
     out = []
+    # eval() everywhere; exec()/compile() are Python builtins — in JS exec
+    # means child_process (CMD001's territory) and PHP has no such builtins.
+    sinks = [("eval", r"(?<![\w.])eval")]
+    if ctx.lang == "py":
+        sinks += [("exec", r"(?<![\w.])exec"),
+                  ("compile", r"(?<![\w.])compile")]
     for i, line in enumerate(ctx.lines, 1):
-        m = re.search(r"(?<![\w.])eval\s*\(", line)
-        if not m:
-            continue
-        args = call_args(line, r"(?<![\w.])eval")
-        if args is None or is_string_literal(args):
-            continue  # eval("1+1") — smelly but not exploitable
-        taint_var, taint_src = ctx.flow(args, i)
-        if re.search(r"\$\w+|\+\s*['\"]|['\"]\s*\+|\$\{|%s|f['\"]", args) \
-                or taint_var or taint_src or re.search(r"[A-Za-z_$][\w$]*", args):
-            out.append(ctx.hit(
-                "EVAL001", "critical", "eval() with dynamic input", i,
-                "eval() runs attacker-controlled strings as code in the "
-                "app's context — arbitrary code execution.",
-                "Never eval() dynamic input. Use JSON.parse, ast.literal_eval"
-                ", or a proper parser instead.",
-                taint=_taint_note(taint_var, taint_src, "eval()")))
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None:
+                continue
+            # compile() executes its FIRST argument; the filename/mode
+            # arguments are inert, and a constant pattern string stays clean.
+            check = _first_arg(args) if name == "compile" else args
+            if is_string_literal(check):
+                continue  # eval("1+1") / exec("x = 1") — smelly but not exploitable
+            taint_var, taint_src = ctx.flow(check, i)
+            if re.search(r"\$\w+|\+\s*['\"]|['\"]\s*\+|\$\{|%s|f['\"]", check) \
+                    or taint_var or taint_src or re.search(r"[A-Za-z_$][\w$]*", check):
+                out.append(ctx.hit(
+                    "EVAL001", "critical", f"{name}() with dynamic input", i,
+                    f"{name}() runs attacker-controlled strings as code in "
+                    "the app's context — arbitrary code execution.",
+                    f"Never {name}() dynamic input. Use JSON.parse, "
+                    "ast.literal_eval, or a proper parser instead.",
+                    taint=_taint_note(taint_var, taint_src, f"{name}()")))
     return out
 
 
