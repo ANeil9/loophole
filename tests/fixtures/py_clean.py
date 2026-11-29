@@ -148,3 +148,26 @@ def django_run_safe(request):
 # --- Issue #88: exec()/compile() on literal strings stay clean ---
 exec("x = 1")  # EVAL001-safe: literal string, nothing dynamic
 compile("x = 1", "<string>", "exec")  # EVAL001-safe: constant source
+
+
+# --- Issue #85: XSS006 safe counterparts (must stay silent) ---
+from django.utils.safestring import mark_safe
+from markupsafe import Markup, escape
+from jinja2 import Environment
+from flask import render_template_string
+
+safe_html = mark_safe("<b>static</b>")  # XSS006-safe: literal string
+safe_markup = Markup("<b>static</b>")  # XSS006-safe: literal string
+
+
+def show_name_safe(request):
+    name = request.args.get('name')
+    return mark_safe(escape(name))  # XSS006-safe: escaped before mark_safe
+
+
+def tpl_safe(request):
+    name = request.args.get('name')
+    return render_template_string("Hello {{ '<b>x</b>'|safe }}", name=name)  # XSS006-safe: literal filtered value
+
+
+env_safe = Environment(autoescape=True)  # XSS006-safe: escaping on
