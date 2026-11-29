@@ -4,7 +4,7 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 64)
+### New rules (62 → 65)
 
 - **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
   when `tempfile` is imported (fixes #91): the returned name is not
@@ -15,6 +15,13 @@ All notable changes to Loophole are documented here.
   (fixes #92): a tainted, concatenated, or interpolated pattern hands the
   attacker control of the regex — ReDoS and pattern injection. Literal
   patterns and `escapeRegExp()`-wrapped constructions stay clean.
+
+- **EVAL003 (PHP)** — flags `extract()` on request-tainted data and
+  one-argument `parse_str()` on request data (fixes #86): keys from
+  `$_GET`/`$_POST`/`$_REQUEST`/`$_COOKIE`/`$_FILES`, `php://input`,
+  `$_SERVER['QUERY_STRING']` or a variable assigned from one are imported
+  as local variables, silently overwriting e.g. `$isAdmin`. Two-argument
+  `parse_str($q, $out)` and `extract()` on untainted data stay clean.
 
 ### New features
 
