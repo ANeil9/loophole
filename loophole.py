@@ -75,7 +75,7 @@ class Finding:
     """One detected loophole."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint")
+                 "why", "fix", "taint", "_threshold_severity")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
                  why, fix, taint=None):
@@ -88,6 +88,7 @@ class Finding:
         self.why = why              # why it matters
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
+        self._threshold_severity = severity
 
     def to_dict(self):
         d = {
@@ -4069,6 +4070,7 @@ def scan_file(path, config=None, max_size_kb=None):
     for f in findings:
         if f.rule_id in overrides:
             f.severity = overrides[f.rule_id]
+            f._threshold_severity = f.severity
     # honor inline suppressions:  # loophole: skip  /  loophole:ignore ID
     findings = [f for f in findings
                 if not _suppressed(lines[f.line - 1], f.rule_id)]
@@ -4216,8 +4218,8 @@ def _dedupe_findings(findings):
         key = (f.path, f.line, f.rule_id, f.title, f.snippet, f.taint)
         if key in seen:
             existing = deduped[seen[key]]
-            if SEV_ORDER[f.severity] < SEV_ORDER[existing.severity]:
-                existing.severity = f.severity
+            if SEV_ORDER[f.severity] < SEV_ORDER[existing._threshold_severity]:
+                existing._threshold_severity = f.severity
             continue
         seen[key] = len(deduped)
         deduped.append(f)
@@ -4923,7 +4925,7 @@ def build_parser():
                    choices=["critical", "high", "medium"],
                    help="minimum severity to display: "
                         "critical, high or medium (default: medium)")
-    s.add_argument("--fail-on", default="high", dest="fail_on",
+    s.add_argument("--fail-on", default=None, dest="fail_on",
                    choices=["critical", "high", "medium", "never"],
                    help="exit 1 when a finding at or above this severity "
                         "survives filtering (default: high); 'never' "
@@ -4967,6 +4969,8 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.fail_on_explicit = args.fail_on is not None
+    args.fail_on = args.fail_on or "high"
     # each CLI run counts its own rule exceptions (issue #103)
     _rule_errors.clear()
 
@@ -5094,7 +5098,8 @@ def main(argv=None):
 
     if args.fail_on == "never":
         return 0
-    bad = any(SEV_ORDER[f.severity] <= SEV_ORDER[args.fail_on]
+    bad = any(SEV_ORDER[f._threshold_severity if args.fail_on_explicit
+                         else f.severity] <= SEV_ORDER[args.fail_on]
               for f in findings)
     return 1 if bad else 0
 

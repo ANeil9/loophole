@@ -656,8 +656,10 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(len(merged), 1,
                          "overlapping roots should still report one finding")
         self.assertIs(merged[0], less_severe)
-        self.assertEqual(merged[0].severity, "critical",
-                         "duplicate findings must retain their highest severity")
+        self.assertEqual(merged[0].severity, "medium",
+                         "deduplication must preserve the first displayed severity")
+        self.assertEqual(merged[0]._threshold_severity, "critical",
+                         "threshold evaluation must retain the strongest severity")
         deduped = loophole._dedupe_findings([
             dup,
             mk(rule_id="SEC002"),            # different rule: kept
@@ -2250,9 +2252,9 @@ class TestMultipleScanPaths(unittest.TestCase):
                     f"SEC001 must fire for the shared file under "
                     f"roots {roots}: root order must not hide it")
 
-    def test_overlapping_roots_keep_highest_duplicate_severity(self):
-        """A stronger override on a later overlapping root must still
-        make the default high threshold fail after deduplication."""
+    def test_overlapping_roots_preserve_default_output_and_exit(self):
+        """Without --fail-on, duplicate display severity and exit code
+        stay compatible with the previous behavior."""
         with tempfile.TemporaryDirectory() as base:
             shared = os.path.join(base, "shared")
             os.mkdir(shared)
@@ -2270,10 +2272,35 @@ class TestMultipleScanPaths(unittest.TestCase):
                             os.path.join("shared", "app.py"))]
             self.assertEqual(len(findings), 1,
                              "the overlapping file should produce one finding")
-            self.assertEqual(findings[0]["severity"], "critical",
-                             "deduplication should retain the strongest severity")
+            self.assertEqual(findings[0]["severity"], "medium",
+                             "deduplication must preserve the first displayed severity")
+            self.assertEqual(code, 0,
+                             "omitting --fail-on must preserve the previous exit code")
+
+    def test_explicit_fail_on_uses_strongest_overlapping_severity(self):
+        """An explicit threshold must consider the strongest duplicate
+        severity without changing the displayed finding."""
+        with tempfile.TemporaryDirectory() as base:
+            shared = os.path.join(base, "shared")
+            os.mkdir(shared)
+            with open(os.path.join(shared, "app.py"), "w") as fh:
+                fh.write(self.VULN_A)
+            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "medium"}}, fh)
+            with open(os.path.join(shared, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "critical"}}, fh)
+
+            code, report = scan_many([base, shared], "--fail-on", "high")
+            findings = [f for f in report["findings"]
+                        if f["rule_id"] == "SEC001"
+                        and f["path"].endswith(
+                            os.path.join("shared", "app.py"))]
+            self.assertEqual(len(findings), 1,
+                             "the overlapping file should produce one finding")
+            self.assertEqual(findings[0]["severity"], "medium",
+                             "threshold metadata must not alter report output")
             self.assertEqual(code, 1,
-                             "a duplicate critical finding must fail the default threshold")
+                             "the explicit high threshold must see the duplicate critical severity")
 
     def test_symlink_spellings_both_scanned(self):
         """Within one root, a file and a symlink to it are both
