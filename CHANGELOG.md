@@ -4,7 +4,22 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 66)
+### New rules (62 → 71)
+
+- **Ruby support (fixes #23)** — `.rb` and `.erb` files are now scanned
+  (ERB as plain Ruby text). Taint sources: `params`, `cookies`,
+  `request.body`, `STDIN`/`gets`. Five new rules: **SQLI005** (high) —
+  `where`/`find_by_sql` with `#{…}` interpolation, interpolated strings,
+  or tainted queries (hash conditions and `?` placeholders stay clean);
+  **CMD005** (critical/high) — backticks, `%x()`, `system`/`exec`/`spawn`
+  and `Open3.*` with interpolated or tainted commands (the array form
+  `system("ls", dir)` stays clean); **EVAL004** (critical) — `eval` /
+  `instance_eval` on dynamic input; **DESER003** (high/medium) —
+  `Marshal.load` / `YAML.load` on dynamic data (`YAML.safe_load` stays
+  clean); **RAND005** (medium) — `rand` for tokens/secrets (`SecureRandom`
+  aware). Vulnerable + clean fixtures for `.rb` and `.erb`, plus a
+  dedicated selftest covering taint flows, interpolation, the safe
+  forms, and comment-only sources/sinks.
 
 - **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
   when `tempfile` is imported (fixes #91): the returned name is not

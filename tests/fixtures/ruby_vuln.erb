@@ -1,0 +1,4 @@
+<%# Fixture: vulnerable ERB (intentionally insecure — scanner must flag) %>
+<% name = params[:name] %>
+<%= User.where("name = '#{name}'") %>
+<% system("ls #{params[:dir]}") %>

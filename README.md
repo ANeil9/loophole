@@ -6,7 +6,7 @@ This project is tested with BrowserStack.
 
 **Loophole** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
-crypto and more — across **JavaScript/TypeScript, Python, Go and PHP**.
+crypto and more — across **JavaScript/TypeScript, Python, Go, PHP and Ruby**.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
 
@@ -226,7 +226,7 @@ repos:
       - id: loophole
 ```
 
-The hook scans every staged JavaScript, TypeScript, Python, Go and PHP
+The hook scans every staged JavaScript, TypeScript, Python, Go, PHP and Ruby
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
@@ -279,7 +279,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (66)
+## Rules (71)
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -292,6 +292,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`) |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
 | <a name="rule-sqli004"></a>SQLI004 | high | SQL string building — PHP (`.` concat) |
+| <a name="rule-sqli005"></a>SQLI005 | high | SQL string building — Ruby (`where`/`find_by_sql` with `#{…}` interpolation) |
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
@@ -300,6 +301,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cmd002"></a>CMD002 | critical | Python `os.system` / `shell=True` with dynamic command |
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
 | <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
+| <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command |
 | <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
@@ -313,6 +315,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
 | <a name="rule-eval003"></a>EVAL003 | high | PHP `extract()` / `parse_str()` on request data (variable overwrite) |
+| <a name="rule-eval004"></a>EVAL004 | critical | Ruby `eval`/`instance_eval` with dynamic input |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
@@ -339,6 +342,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-ssti001"></a>SSTI001 | high | Server-side template injection — input used AS the template (EJS/Pug/Jinja2/Go templates/Twig) |
 | <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or HttpOnly/Secure explicitly disabled |
 | <a name="rule-rand004"></a>RAND004 | medium | `rand()`/`mt_rand()`/`uniqid()` for tokens/secrets (PHP) |
+| <a name="rule-rand005"></a>RAND005 | medium | `rand` for tokens/secrets (Ruby; `SecureRandom` aware) |
 | <a name="rule-tls003"></a>TLS003 | high | TLS validation off via `CERT_NONE`, unverified contexts, `VERIFYHOST=0`, `NODE_TLS_REJECT_UNAUTHORIZED=0` |
 | <a name="rule-tls004"></a>TLS004 | high | Go `tls.Config{InsecureSkipVerify: true}` |
 | <a name="rule-cors002"></a>CORS002 | high | CORS reflects any request Origin, or credentials combined with a wildcard origin |
@@ -348,6 +352,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-xxe002"></a>XXE002 | high | XXE — libxmljs entity expansion enabled (`noent`/`dtdload`) |
 | <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values, Go `text/template` executed into an HTTP response |
 | <a name="rule-deser002"></a>DESER002 | high | `jsonpickle.decode` (Python) / `v8.deserialize` (JS) on dynamic data |
+| <a name="rule-deser003"></a>DESER003 | high | `Marshal.load` / `YAML.load` on dynamic data (Ruby) — `Marshal.load` on dynamic data of unknown origin is medium |
 | <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint
@@ -360,7 +365,7 @@ Loophole performs lightweight intra-file taint analysis:
 1. **Sources** — assignments from `req.query` / `req.body` / `req.params`,
    `ctx.query` / `ctx.request.body` (Koa), `request.query` / `request.body`
    (Fastify), `request.args` / `request.form`, `$_GET` / `$_POST` /
-   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, and friends mark a
+   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, Ruby `params` / `cookies` / `request.body`, and friends mark a
    variable tainted. Go also covers the frameworks real services use: gin
    (`c.Query()` / `c.Param()` / `c.PostForm()` / `c.GetHeader()`), chi
    (`chi.URLParam()`), gorilla/mux (`mux.Vars()`), plus `r.Header.Get()`,

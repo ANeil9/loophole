@@ -268,6 +268,8 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
+    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005"},
+    "ruby_vuln.erb": {"CMD005", "SQLI005"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -276,7 +278,7 @@ EXPECTED["php_vuln.phtml"] = EXPECTED["php_vuln.php"]
 CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_clean.py", "go_clean.go",
          "php_clean.php", "all_clean.js", "v2_clean.js", "v2_clean.py",
          "v2_clean.php", "v2_clean.go", "mktemp_clean.py",
-         "go_text_template_clean.go"]
+         "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb"]
 
 
 class TestFixtures(unittest.TestCase):
@@ -314,8 +316,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 66, "SARIF should list all 66 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 66,
+        self.assertEqual(len(rules), 71, "SARIF should list all 71 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 71,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -488,13 +490,13 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 66 rules with full
+        """A clean scan (0 results) still lists all 71 rules with full
         descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 66)
+        self.assertEqual(len(rules), 71)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -612,7 +614,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("66 rules total", proc.stdout)
+        self.assertIn("71 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -690,8 +692,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 66,
-                         "--rules should list 66 rule IDs")
+        self.assertEqual(len(ids), 71,
+                         "--rules should list 71 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -1049,6 +1051,60 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual({f.severity for f in line20},
                              {"medium", "high"},
                              "line 20: second call (tainted) should be high")
+        finally:
+            os.unlink(path)
+
+    def test_ruby_rules(self):
+        """Ruby rules (issue #23): taint flows params -> var -> sink,
+        interpolation flags SQLi/CMD/EVAL, hash/placeholder/array forms
+        stay silent, and comments naming a source or sink do not flag."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "name = params[:name]\n"                            # 1
+            "copy = name\n"                                     # 2
+            "User.where(\"name = '#{copy}'\")\n"                 # 3 SQLI005 high
+            "User.where(name: name)\n"                           # 4 silent (hash)
+            "User.where(\"name = ?\", name)\n"                    # 5 silent (?)
+            "system(copy)\n"                                    # 6 CMD005 critical
+            "system(\"ls\", \"-la\")\n"                           # 7 silent (array)
+            "eval(copy)\n"                                      # 8 EVAL004 critical
+            "eval(\"1+1\")\n"                                    # 9 silent (literal)
+            "obj = Marshal.load(copy)\n"                         # 10 DESER003 high
+            "obj2 = Marshal.load(\"fixed\")\n"                    # 11 silent (literal)
+            "doc = YAML.load(copy)\n"                            # 12 DESER003 high
+            "doc2 = YAML.safe_load(copy)\n"                      # 13 silent
+            "token = rand(1_000_000)\n"                          # 14 RAND005 medium
+            "# a dice roll for the game\n"                       # 15
+            "dice = rand(1..6)\n"                               # 16 silent
+            "# system(cmd) in a comment\n"                       # 17 silent
+            "x = 1 # params[:id] in a comment\n"                 # 18
+            "eval(x)\n"                                         # 19 EVAL004, no taint
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            self.assertEqual(by_key[("SQLI005", 3)].severity, "high")
+            self.assertIn("copy", by_key[("SQLI005", 3)].taint)
+            self.assertIn("params", by_key[("SQLI005", 3)].taint)
+            self.assertEqual(by_key[("CMD005", 6)].severity, "critical")
+            self.assertIn("copy", by_key[("CMD005", 6)].taint)
+            self.assertEqual(by_key[("EVAL004", 8)].severity, "critical")
+            self.assertIn("copy", by_key[("EVAL004", 8)].taint)
+            self.assertEqual(by_key[("DESER003", 10)].severity, "high")
+            self.assertIn("copy", by_key[("DESER003", 10)].taint)
+            self.assertEqual(by_key[("DESER003", 12)].severity, "high")
+            self.assertEqual(by_key[("RAND005", 14)].severity, "medium")
+            for ln in (4, 5, 7, 9, 11, 13, 16, 17):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            self.assertEqual(by_key[("EVAL004", 19)].severity, "critical")
+            self.assertFalse(by_key[("EVAL004", 19)].taint,
+                             "line 19: comment-only source must not taint")
         finally:
             os.unlink(path)
 

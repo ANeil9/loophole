@@ -211,6 +211,7 @@ LANG_BY_EXT = {
     ".py": "py",
     ".go": "go",
     ".php": "php", ".phtml": "php",
+    ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
 }
 
 DEFAULT_EXCLUDES = {
@@ -307,6 +308,14 @@ TAINT_SOURCES = {
         r"\$_FILES\b",
         r"php://input\b",
     ],
+    # Ruby (Rails / Sinatra): request params, cookies, body, stdin
+    "rb": [
+        r"\bparams\b",
+        r"\bcookies\b",
+        r"request\.(body|params)\b",
+        r"\bSTDIN\b",
+        r"(?<![\w.])gets\b",
+    ],
 }
 
 # (variable-name pattern, assignment regex) per language. Group 1 = var name.
@@ -328,11 +337,59 @@ ASSIGN_PATTERNS = {
     "php": [
         r"(\$[A-Za-z_]\w*)\s*=\s*(.+)",
     ],
+    "rb": [
+        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+    ],
 }
 
 
 def _source_hit(rhs, lang):
     return any(re.search(p, rhs) for p in TAINT_SOURCES[lang])
+
+
+def _code_line(line, lang):
+    """Line with comments stripped (Go //, Ruby # outside #{...}).
+
+    A comment naming a source (e.g. `# params are validated`) must not
+    taint an assignment, and a sink named only in a comment must not
+    flag. Ruby `#{...}` interpolation is kept: `#` followed by `{`
+    is code, not a comment."""
+    if lang == "go":
+        return line.split("//")[0]
+    if lang == "rb":
+        return re.split(r"#(?!\{)", line)[0]
+    return line
+
+
+def _in_string(line, pos):
+    """True if pos lies inside a quoted string on this line.
+
+    Tracks quote state with backslash escapes, like call_args does.
+    An assignment written inside a string (e.g. SQL text
+    "… WHERE id = #{params[:id]}") is not an assignment at all, so
+    it must not taint a variable."""
+    in_str = None
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "\"'`":
+            in_str = ch
+        i += 1
+    return in_str is not None
+
+
+def _assign_match(code, pat):
+    """First `pat` match not starting inside a string literal, else None."""
+    for m in re.finditer(pat, code):
+        if not _in_string(code, m.start()):
+            return m
+    return None
 
 
 def _copy_assign(code, lang):
@@ -344,7 +401,7 @@ def _copy_assign(code, lang):
     for pat in ASSIGN_PATTERNS[lang]:
         if "{" in pat:
             continue
-        m = re.search(pat, code)
+        m = _assign_match(code, pat)
         if not m:
             continue
         lhs, rhs = m.group(1), m.group(2)
@@ -364,9 +421,9 @@ def find_tainted_vars(lines, lang):
     """
     tainted = {}
     for line in lines:
-        code = line.split("//")[0] if lang == "go" else line
+        code = _code_line(line, lang)
         for pat in ASSIGN_PATTERNS[lang]:
-            m = re.search(pat, code)
+            m = _assign_match(code, pat)
             if not m:
                 continue
             lhs, rhs = m.group(1), m.group(2)
@@ -389,7 +446,7 @@ def find_tainted_vars(lines, lang):
     while changed:
         changed = False
         for line in lines:
-            code = line.split("//")[0] if lang == "go" else line
+            code = _code_line(line, lang)
             copy = _copy_assign(code, lang)
             if copy and copy[1] in tainted and copy[0] not in tainted:
                 tainted[copy[0]] = tainted[copy[1]]
@@ -415,7 +472,7 @@ def _taint_step(tainted, origin, line, lang, clear=True):
     still receives a tainted argument) leaves the map unchanged. With
     clear=False only source assignments are applied.
     """
-    code = line.split("//")[0] if lang == "go" else line
+    code = _code_line(line, lang)
     single = find_tainted_vars([line], lang)
     if single:
         tainted.update(single)
@@ -430,7 +487,7 @@ def _taint_step(tainted, origin, line, lang, clear=True):
     if not clear:
         return
     for pat in ASSIGN_PATTERNS[lang]:
-        m = re.search(pat, code)
+        m = _assign_match(code, pat)
         if not m or "{" in pat:
             continue
         lhs, rhs = m.group(1), m.group(2)
@@ -647,6 +704,8 @@ def find_formatted_vars(lines, lang):
         "py": r"([A-Za-z_]\w*)\s*=\s*f['\"]",
         "go": r"([A-Za-z_]\w*)\s*:?=\s*fmt\.Sprintf\s*\(",
         "php": r"(\$[A-Za-z_]\w*)\s*=\s*\"[^\"]*\$",
+        # Ruby: double-quoted / backtick string with #{...} interpolation.
+        "rb": r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)",
     }
     found = set()
     pat = pats.get(lang)
@@ -997,6 +1056,55 @@ def _sqli_php(ctx):
     return out
 
 
+def _rb_interp_flow(ctx, text, lineno):
+    """Taint flow through Ruby #{...} spans only.
+
+    A tainted variable name can also appear as an ordinary word in the
+    surrounding string (a SQL column, a shell word), which would
+    mislabel the flow — so check each interpolated expression on its
+    own instead of the whole string."""
+    for expr in re.findall(r"#\{([^}]*)\}", text):
+        var, src = ctx.flow(expr, lineno)
+        if var or src:
+            return var, src
+    return None, None
+
+
+def _sqli_rb(ctx):
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        args = call_args(code, r"\.(where|find_by_sql)\b")
+        if args is None:
+            continue
+        first = _first_arg(args).strip()
+        taint_var, taint_src = ctx.flow(args, i)
+        if re.search(r"#\{", first):
+            # "name = '#{name}'" / "id = #{params[:id]}": interpolation
+            # builds SQL from code — the variable may be user input.
+            out.append(ctx.hit("SQLI005", "high",
+                               "SQL injection via string interpolation (Ruby)",
+                               i, SQLI_WHY, SQLI_FIX,
+                               taint=_taint_note(
+                                   *_rb_interp_flow(ctx, first, i),
+                                   "where")))
+        elif first in ctx.formatted:
+            out.append(ctx.hit("SQLI005", "high",
+                               "SQL injection via interpolated string (Ruby)",
+                               i, SQLI_WHY, SQLI_FIX,
+                               taint=_taint_note(taint_var, taint_src,
+                                                 "where")))
+        elif taint_var and "?" not in args \
+                and not re.match(r"\s*[A-Za-z_]\w*\s*:", args):
+            # hash conditions (where(name: x)) are parameterized and safe;
+            # a bare tainted variable as the query is not.
+            out.append(ctx.hit(
+                "SQLI005", "high", "Tainted input into SQL query (Ruby)", i,
+                SQLI_WHY, SQLI_FIX,
+                taint=_taint_note(taint_var, taint_src, "where")))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # XSS — cross-site scripting
 # ---------------------------------------------------------------------------
@@ -1216,6 +1324,110 @@ def rule_CMD004(ctx):
                 "functions entirely.",
                 taint=_taint_note(taint_var, taint_src,
                                      m.group(1) + "()")))
+    return out
+
+
+def rule_CMD005(ctx):
+    """Ruby system/backticks/exec/Open3 with interpolated or tainted command."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        # backtick / %x() shell execution: `cmd #{x}`, %x[cmd #{x}]
+        for m in re.finditer(r"`([^`]*)`", code):
+            inner = m.group(1)
+            if "#{" in inner:
+                taint_var, taint_src = _rb_interp_flow(ctx, inner, i)
+            else:
+                taint_var, taint_src = ctx.flow(inner, i)
+            if "#{" in inner or taint_var or taint_src:
+                out.append(ctx.hit(
+                    "CMD005", "critical",
+                    "Command injection via backticks (Ruby)", i,
+                    CMD_WHY,
+                    "Avoid shell execution with dynamic input; call the "
+                    "binary directly with an argument array, or "
+                    "shellescape every argument.",
+                    taint=_taint_note(taint_var, taint_src, "``")))
+                break
+        else:
+            # %x(...) / %x[...] — delimiter-aware scan: the content
+            # may hold brackets itself (params[:msg]), so a plain
+            # character class would stop at the first ].
+            inner = None
+            m = re.search(r"%x([\(\[\{<])", code)
+            if m:
+                pairs = {"(": ")", "[": "]", "{": "}", "<": ">"}
+                depth = 1
+                j = m.end()
+                while j < len(code):
+                    if code[j] == m.group(1):
+                        depth += 1
+                    elif code[j] == pairs[m.group(1)]:
+                        depth -= 1
+                        if depth == 0:
+                            inner = code[m.end():j]
+                            break
+                    j += 1
+            if inner is not None:
+                if "#{" in inner:
+                    taint_var, taint_src = _rb_interp_flow(ctx, inner, i)
+                else:
+                    taint_var, taint_src = ctx.flow(inner, i)
+                if "#{" in inner or taint_var or taint_src:
+                    out.append(ctx.hit(
+                        "CMD005", "critical",
+                        "Command injection via %x() (Ruby)", i,
+                        CMD_WHY,
+                        "Avoid shell execution with dynamic input; call "
+                        "the binary directly with an argument array, or "
+                        "shellescape every argument.",
+                        taint=_taint_note(taint_var, taint_src, "%x()")))
+                    continue
+            # system / exec / spawn / Open3.* — only a dynamic FIRST
+            # argument runs a shell: system("ls", dir) is the safe
+            # array form (no shell), system(cmd) is not.
+            m = re.search(
+                r"(?:Kernel\.)?\b(system|exec|spawn)\s*\("
+                r"|Open3\.(capture2|capture3|capture2e|popen2|popen3|"
+                r"pipeline)\s*\(", code)
+            if not m:
+                continue
+            name = m.group(1) or m.group(2)
+            func_pat = (r"(?:Kernel\.)?\b" + name) if m.group(1) \
+                else (r"Open3\." + name)
+            args = call_args(code, func_pat)
+            if args is None:
+                continue
+            # is_string_literal() does not know Ruby #{...} interpolation,
+            # so check it first: "ls #{dir}" is dynamic, not a literal.
+            first = _first_arg(args).strip()
+            if "#{" in first:
+                taint_var, taint_src = _rb_interp_flow(ctx, first, i)
+            else:
+                taint_var, taint_src = ctx.flow(args, i)
+            first_tainted = (taint_var is not None
+                             and word_in(first, taint_var))
+            shell_c = re.search(r"['\"]-c['\"]", args) is not None
+            if "#{" in first or first_tainted or (
+                    shell_c and (taint_var or taint_src or "#{" in args)):
+                out.append(ctx.hit(
+                    "CMD005", "critical",
+                    f"Command injection via {name}() (Ruby)", i,
+                    CMD_WHY,
+                    "Use the array form (system(\"ls\", dir)) with no "
+                    "shell, or shellescape every argument.",
+                    taint=_taint_note(taint_var, taint_src, name + "()")))
+            elif re.search(r"[A-Za-z_]\w*", first) \
+                    and not is_string_literal(first):
+                # bare variable / non-literal first arg of unknown origin,
+                # e.g. system(cmd): still a shell invocation.
+                out.append(ctx.hit(
+                    "CMD005", "high",
+                    f"Dynamic command via {name}() (Ruby)", i,
+                    CMD_WHY,
+                    "Use the array form (system(\"ls\", dir)) with no "
+                    "shell, or shellescape every argument.",
+                    taint=_taint_note(taint_var, taint_src, name + "()")))
     return out
 
 
@@ -1735,6 +1947,37 @@ def rule_EVAL002(ctx):
                     "Pass a function reference or arrow function instead of "
                     "a string.",
                     taint=_taint_note(taint_var, taint_src, name + "()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# EVAL004 — Ruby eval / instance_eval on dynamic input
+# ---------------------------------------------------------------------------
+
+def rule_EVAL004(ctx):
+    """Ruby eval() / instance_eval() with dynamic input."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        m = re.search(r"(?<![\w.])(eval|instance_eval)\s*\(", code)
+        if not m:
+            continue
+        name = m.group(1)
+        args = call_args(code, r"(?<![\w.])" + name)
+        if args is None:
+            continue
+        # is_string_literal() does not know Ruby #{...} interpolation,
+        # so check it first: eval("x + #{y}") is dynamic, not a literal.
+        if "#{" not in args and is_string_literal(args):
+            continue  # eval("1+1") — smelly but not exploitable
+        taint_var, taint_src = ctx.flow(args, i)
+        out.append(ctx.hit(
+            "EVAL004", "critical", f"{name}() with dynamic input", i,
+            f"{name}() runs attacker-controlled strings as code in "
+            "the app's context — arbitrary code execution.",
+            f"Never {name}() dynamic input. Parse the data instead "
+            "of evaluating it.",
+            taint=_taint_note(taint_var, taint_src, f"{name}()")))
     return out
 
 
@@ -3374,6 +3617,29 @@ def rule_RAND004(ctx):
     return out
 
 
+def rule_RAND005(ctx):
+    """rand() used for security-sensitive values (Ruby)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        if not re.search(r"\brand\s*\(", code):
+            continue
+        if re.search(r"SecureRandom", code):
+            continue
+        context = code if i == 1 else ctx.lines[i - 2] + "\n" + code
+        if not re.search(r"(?i)(token|secret|password|passwd|key|nonce|"
+                         r"otp|session|uuid|captcha|salt)", context):
+            continue
+        out.append(ctx.hit(
+            "RAND005", "medium",
+            "Weak Ruby randomness for security-sensitive value", i,
+            "Kernel#rand is a seeded PRNG — tokens, OTPs and reset "
+            "codes built on it can be predicted or brute-forced.",
+            "Use the CSPRNG: SecureRandom.random_number / "
+            "SecureRandom.hex — e.g. SecureRandom.hex(32) for tokens."))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # TLS003 — certificate validation off via CERT_NONE & friends
 # ---------------------------------------------------------------------------
@@ -3808,6 +4074,55 @@ def rule_DESER002(ctx):
     return out
 
 
+def rule_DESER003(ctx):
+    """Ruby Marshal.load / YAML.load on dynamic data."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        # Marshal.load: taint-aware, like the DESER001 PHP branch.
+        for args in _iter_call_args(ctx.lines, i, r"\bMarshal\.load"):
+            first = _first_arg(args)
+            # _is_constant_payload() does not know Ruby #{...}
+            # interpolation, so check it first: "x#{y}" is dynamic.
+            if "#{" not in first and _is_constant_payload(first):
+                continue  # Marshal.load on a constant string: inert
+            taint_var, taint_src = ctx.flow(first, i)
+            if taint_var or taint_src:
+                out.append(ctx.hit(
+                    "DESER003", "high",
+                    "Marshal.load on user-controlled input", i,
+                    "Marshal.load on attacker-controlled bytes is "
+                    "arbitrary code execution — crafted marshal data "
+                    "revives objects whose initialization runs code.",
+                    "Never Marshal.load user input; use JSON, or sign "
+                    "the payload (HMAC) and verify before loading.",
+                    taint=_taint_note(taint_var, taint_src,
+                                      "Marshal.load")))
+            else:
+                out.append(ctx.hit(
+                    "DESER003", "medium",
+                    "Marshal.load on dynamic data", i,
+                    "Marshal.load on data of unknown origin is arbitrary "
+                    "code execution if the data is ever attacker-"
+                    "controlled.",
+                    "Use JSON for untrusted data; never Marshal.load "
+                    "anything you did not produce yourself."))
+        # YAML.load without safe_load constructs arbitrary Ruby objects
+        # from YAML tags — same hole as Python's YAML loader (DESER001).
+        # Match on the comment-stripped line: a comment naming
+        # YAML.load must not flag.
+        code = _code_line(line, "rb")
+        if re.search(r"\bYAML\.load\s*\(", code) \
+                and not re.search(r"safe_load", code):
+            out.append(ctx.hit(
+                "DESER003", "high", "YAML.load without safe_load", i,
+                "YAML.load with the default loader constructs arbitrary "
+                "Ruby objects from YAML tags — code execution from a "
+                "crafted document.",
+                "Use YAML.safe_load(), or pass permitted_classes "
+                "explicitly."))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # XSS006 — Python template escaping bypasses (mark_safe / Markup / |safe /
 # autoescape off)
@@ -3892,7 +4207,7 @@ def rule_XSS006(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 66 rules
+# Rule registry — 71 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -3906,6 +4221,7 @@ RULES = [
     ("SQLI002", ("py",), _sqli_py),
     ("SQLI003", ("go",), _sqli_go),
     ("SQLI004", ("php",), _sqli_php),
+    ("SQLI005", ("rb",), _sqli_rb),
     ("XSS001", ("js",), rule_XSS001),
     ("XSS002", ("js",), rule_XSS002),
     ("XSS003", ("js",), rule_XSS003),
@@ -3914,6 +4230,7 @@ RULES = [
     ("CMD002", ("py",), rule_CMD002),
     ("CMD003", ("go",), rule_CMD003),
     ("CMD004", ("php",), rule_CMD004),
+    ("CMD005", ("rb",), rule_CMD005),
     ("PATH001", ("js", "py", "go", "php"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
@@ -3927,6 +4244,7 @@ RULES = [
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),
+    ("EVAL004", ("rb",), rule_EVAL004),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
@@ -3953,6 +4271,7 @@ RULES = [
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
+    ("RAND005", ("rb",), rule_RAND005),
     ("TLS003", ("js", "py", "php"), rule_TLS003),
     ("TLS004", ("go",), rule_TLS004),
     ("CORS002", ("js", "py", "go", "php"), rule_CORS002),
@@ -3963,6 +4282,7 @@ RULES = [
     ("XSS005", ("js", "go"), rule_XSS005),
     ("DESER002", ("js", "py"), rule_DESER002),
     ("XSS006", ("py",), rule_XSS006),
+    ("DESER003", ("rb",), rule_DESER003),
 ]
 
 
@@ -4094,7 +4414,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 66 rules, fired or not) stays fast. Returns {} when the file
+    all 71 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
@@ -5386,6 +5706,9 @@ def suggest_fix(finding, lines):
     if rid == "RAND002" and "random.random()" in raw:
         new = raw.replace("random.random()", "secrets.SystemRandom().random()")
         return raw, new, "needs: import secrets"
+    if rid == "RAND005" and re.search(r"\brand\s*\(", raw):
+        new = re.sub(r"\brand\s*\(", "SecureRandom.random_number(", raw)
+        return raw, new, "needs: require 'securerandom'"
     if rid == "CRY001" and "md5" in raw:
         # Only the function reference: hashlib.md5, a package call such as
         # md5.New(), md5(...), or a 'md5' literal. Never identifiers that
