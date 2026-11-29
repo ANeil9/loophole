@@ -1271,6 +1271,45 @@ class TestFixtures(unittest.TestCase):
                      if f["rule_id"] == "ACME001"]), 1,
                 "the duplicate ACME001 entry fired a second finding")
 
+    def test_custom_rules_skip_and_severity(self):
+        """PR #127 review: a digit-less custom id (ACME_CHECK) in
+        `skip=` suppresses only that rule, and a top-level severity
+        override applies to a custom rule instead of warning
+        'unknown rule'."""
+        cfg = {"custom_rules": [{
+            "id": "ACME_CHECK", "severity": "medium",
+            "languages": ["py"],
+            "pattern": r"acme_check\s*\(",
+            "title": "Banned acme check helper",
+            "why": "acme_check runs its argument as code.",
+            "fix": "Use acme.run()."}],
+            "severity": {"ACME_CHECK": "critical"}}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"; acme_check(API_KEY)'
+                         '  # loophole: skip=ACME_CHECK\n')
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            proc, data = run_scan_full(d)
+            self.assertIsNotNone(data, "scan wrote no JSON report")
+            self.assertNotIn("unknown rule", proc.stderr,
+                             "severity override for a custom rule warned")
+            self.assertIn("SEC001", rule_ids(data["findings"]),
+                          "skip=ACME_CHECK silenced the whole line")
+            self.assertNotIn("ACME_CHECK", rule_ids(data["findings"]),
+                             "skip=ACME_CHECK did not suppress ACME_CHECK")
+            # Without the skip comment the override still applies:
+            # the custom finding fires, at the overridden severity.
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"; acme_check(API_KEY)\n')
+            proc, data = run_scan_full(d)
+            hit = [f for f in data["findings"]
+                   if f["rule_id"] == "ACME_CHECK"]
+            self.assertEqual(len(hit), 1,
+                             f"ACME_CHECK should fire once: {data['findings']}")
+            self.assertEqual(hit[0]["severity"], "critical",
+                             "severity override did not apply to ACME_CHECK")
+
     def test_loopholeignore(self):
         """A .loopholeignore in the scanned root skips matching files
         (name match, glob match, directory prefix); comments and blank
