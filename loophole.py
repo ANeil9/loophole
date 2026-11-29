@@ -4413,8 +4413,24 @@ def _file_cache_key(path):
 
 def _config_fingerprint(config):
     """Hash of the scan config, so a changed config (disabled rules,
-    severity overrides) invalidates the whole cache."""
-    blob = json.dumps(config or {}, sort_keys=True, default=str)
+    severity overrides) invalidates the whole cache.
+
+    The fingerprint must be deterministic across processes: load_config
+    stores ``disable`` as a set, and ``str(set)`` — which json.dumps
+    falls back to via ``default=str`` — orders elements by the
+    per-process hash seed, so the same config hashed differently on
+    every run and the cache was silently discarded. Sets are therefore
+    normalised to sorted lists before serialising."""
+    def _stable(value):
+        if isinstance(value, (set, frozenset)):
+            return sorted(_stable(v) for v in value)
+        if isinstance(value, dict):
+            return {k: _stable(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [_stable(v) for v in value]
+        return value
+
+    blob = json.dumps(_stable(config or {}), sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
