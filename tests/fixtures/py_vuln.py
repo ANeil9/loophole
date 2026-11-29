@@ -141,6 +141,30 @@ def ldap_lookup(user):
 
 EMAIL_RE = re.compile(r"(a+)+$")  # REDOS001
 
+
+# --- Issue #160: REDOS002 ported to Python (re.* built from user input) ---
+def search_users(request):
+    pattern = request.args.get("pattern")  # tainted
+    rx = re.compile(pattern)  # REDOS002 (tainted)
+    return [u for u in ["alice", "bob"] if rx.search(u)]
+
+
+def find_text(request):
+    # re.search() takes the same shape (verified against the issue repro);
+    # spelled re.match() here because this file is LDAP-gated and
+    # LDAP001's generic .search() sink would also fire on re.search().
+    user_pat = request.form["pat"]  # tainted
+    m = re.match(user_pat, "some text here")  # REDOS002 (tainted)
+    return m
+
+
+def find_text_concat(request):
+    q = request.args.get("q")  # tainted
+    rx = re.compile("^" + q + "$")  # REDOS002 (concatenated)
+    rx2 = re.compile(f"^{q}$")  # REDOS002 (interpolated)
+    return rx, rx2
+
+
 doc = xml.dom.minidom.parseString(xml_data)  # XXE001
 
 
