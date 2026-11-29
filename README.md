@@ -258,7 +258,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-sec002"></a>SEC002 | high | Hardcoded password assignment |
 | <a name="rule-sec003"></a>SEC003 | critical | Private key material in source |
 | <a name="rule-sec004"></a>SEC004 | high | AWS access key ID (`AKIA…`) |
-| <a name="rule-sec005"></a>SEC005 | high | High-entropy secret-like string (Shannon entropy) |
+| <a name="rule-sec005"></a>SEC005 | medium | High-entropy secret-like string (Shannon entropy) |
 | <a name="rule-sqli001"></a>SQLI001 | high | SQL string building — JS/TS (`"…"+`, template literals) |
 | <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`) |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
@@ -279,7 +279,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-rand003"></a>RAND003 | medium | `math/rand` for secrets (Go; `crypto/rand` aware) |
 | <a name="rule-cry001"></a>CRY001 | high | MD5 for password hashing |
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
-| <a name="rule-cry003"></a>CRY003 | high | DES / 3DES cipher use |
+| <a name="rule-cry003"></a>CRY003 | medium | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
