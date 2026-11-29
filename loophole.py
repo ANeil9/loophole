@@ -1423,7 +1423,7 @@ def rule_CRY003(ctx):
 def rule_CRY004(ctx):
     """Hardcoded initialization vector."""
     pats = {
-        "js": [r"createCipheriv\s*\([^,]+,\s*['\"][^'\"]{8,}['\"]",
+        "js": [r"createCipheriv\s*\((?:[^,;()\n]|\([^()\n;]*\))+,(?:[^,;()\n]|\([^()\n;]*\))+,\s*['\"][^'\"]{8,}['\"]",
                r"(?i)\biv\s*=\s*['\"][0-9a-fA-F]{16,}['\"]"],
         "py": [r"(?i)\biv\s*=\s*[b]?['\"][^'\"]{8,}['\"]"],
         "go": [r"(?i)\biv\s*:?=\s*\[\]byte\s*\(\s*\"[^\"]{8,}\""],

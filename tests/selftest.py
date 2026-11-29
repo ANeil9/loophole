@@ -234,7 +234,7 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003",
+    "js_vuln.js": {"SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
@@ -2672,6 +2672,34 @@ class TestCorpusNoRuleExceptions(unittest.TestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
         self.assertEqual(raised, [],
                          f"rules raised exceptions: {raised}")
+
+
+class TestCry004JsIvPosition(unittest.TestCase):
+    """CRY004 (JS) must check the IV (third) argument of createCipheriv."""
+
+    def test_hardcoded_iv_flagged_not_key(self):
+        src = ("const a = crypto.createCipheriv('aes-256-cbc', 'mysecretkey123456', iv);\n"
+               "const b = crypto.createCipheriv('aes-256-cbc', key, '0123456789abcdef');\n")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cipher.js")
+            with open(path, "w") as fh:
+                fh.write(src)
+            _, findings = scan(path)
+        lines = sorted(f["line"] for f in findings if f["rule_id"] == "CRY004")
+        self.assertIn(2, lines,
+                      "CRY004 must flag a hardcoded IV in the third argument")
+        self.assertNotIn(1, lines,
+                         "CRY004 must not flag a hardcoded key in the second argument")
+
+    def test_no_match_across_statements(self):
+        src = "createCipheriv(x, y); f(a, 'longliteral8');\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cipher.js")
+            with open(path, "w") as fh:
+                fh.write(src)
+            _, findings = scan(path)
+        self.assertNotIn("CRY004", [f["rule_id"] for f in findings],
+                         "CRY004 must not match across a statement boundary")
 
 
 if __name__ == "__main__":
