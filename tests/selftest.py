@@ -516,6 +516,40 @@ class TestFixtures(unittest.TestCase):
         self.assertFalse(missing,
                          f"README has no anchor for: {missing}")
 
+    def test_readme_rule_severities_match_explain(self):
+        """README rule-table severities match `--explain` for every rule
+        (issue #169), so the table cannot drift from the scanner again."""
+        with open(os.path.join(ROOT, "README.md")) as fh:
+            readme = fh.read()
+        table = dict(re.findall(
+            r'\| <a name="rule-[a-z0-9]+"></a>([A-Z]+\d{3}) \| (\w+) \|',
+            readme))
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--rules", "."],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0)
+        ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
+        self.assertEqual(sorted(table), ids,
+                         "README rule table and --rules disagree on rule IDs")
+        mismatches = []
+        for rid in ids:
+            exp = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--explain", rid],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(exp.returncode, 0,
+                             f"--explain {rid} must exit 0")
+            sev = re.search(r"Severity:\s*(\w+)", exp.stdout)
+            self.assertIsNotNone(sev,
+                                 f"--explain {rid} printed no Severity line")
+            if table[rid].lower() != sev.group(1).lower():
+                mismatches.append(
+                    f"{rid}: README says {table[rid]}, "
+                    f"--explain says {sev.group(1)}")
+        self.assertFalse(
+            mismatches,
+            "README severities drifted from --explain:\n"
+            + "\n".join(mismatches))
+
     def test_fix_dry_does_not_modify(self):
         target = os.path.join(FIX, "py_vuln.py")
         with open(target, "rb") as fh:
