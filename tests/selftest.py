@@ -1108,6 +1108,71 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_review_fixes(self):
+        """Ruby review fixes (PR #187): Sourcery/CodeRabbit findings —
+        command-style and multiline sinks, $stdin.gets, sigiled vars,
+        ||=, braced hash conditions, direct-source taint, unqualified
+        where, Marshal.restore, Open3.popen2e, receiver eval, %x with
+        unpaired delimiters, eval() concatenation, and the formatted-var
+        reassignment that must stay silent."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "name = params[:name]\n"                            # 1
+            "system \"ls #{name}\"\n"                            # 2 CMD005
+            "system(\n"                                         # 3
+            "  \"ls #{name}\")\n"                                # 4 CMD005 (line 3)
+            "data = $stdin.gets\n"                              # 5
+            "system(data)\n"                                    # 6 CMD005
+            "@cmd = params[:cmd]\n"                             # 7
+            "system(@cmd)\n"                                    # 8 CMD005
+            "q ||= params[:q]\n"                                # 9
+            "User.where(q)\n"                                   # 10 SQLI005
+            "User.where({name: name})\n"                         # 11 silent (braced hash)
+            "User.where(params[:sql])\n"                         # 12 SQLI005 direct
+            "exec(params[:cmd])\n"                               # 13 CMD005 critical
+            "where(\"id = #{params[:id]}\")\n"                    # 14 SQLI005 unqualified
+            "obj = Marshal.restore(params[:data])\n"             # 15 DESER003
+            "Open3.popen2e(\"sh -c #{params[:cmd]}\")\n"          # 16 CMD005
+            "target.instance_eval(params[:code])\n"              # 17 EVAL004
+            "binding.eval(params[:code])\n"                      # 18 EVAL004
+            "%x!echo #{params[:msg]}!\n"                         # 19 CMD005
+            "eval(\"prefix\" + params[:code])\n"                 # 20 EVAL004 concat
+            "s = 'a #{params[:y]}'\n"                           # 21 literal '#{' text
+            "User.where(s)\n"                                   # 22 silent
+            "q = \"id = #{params[:id]}\"\n"                      # 23
+            "q = \"active = 1\"\n"                               # 24 reassigned clean
+            "User.where(q)\n"                                   # 25 silent
+            "system(\"ls\", params[:dir])\n"                      # 26 silent (array)
+            "doc = YAML.load(params[:y]); s2 = YAML.safe_load(params[:y])\n"
+            # 27 DESER003 YAML.load only
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for rid, ln in (("CMD005", 2), ("CMD005", 3), ("CMD005", 6),
+                            ("CMD005", 8), ("SQLI005", 10),
+                            ("SQLI005", 12), ("CMD005", 13),
+                            ("SQLI005", 14), ("DESER003", 15),
+                            ("CMD005", 16), ("EVAL004", 17),
+                            ("EVAL004", 18), ("CMD005", 19),
+                            ("EVAL004", 20), ("DESER003", 27)):
+                self.assertIn((rid, ln), by_key, f"{rid} line {ln} missing")
+            self.assertEqual(by_key[("CMD005", 13)].severity, "critical")
+            for ln in (11, 22, 25, 26):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # only YAML.load flags on line 27, not the safe_load next to it
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 27],
+                ["DESER003"])
+        finally:
+            os.unlink(path)
+
     def test_taint_is_position_aware(self):
         """Taint is evaluated as of the sink line (issue #70): a sink above
         the tainted assignment, or after a reassignment to a literal, is
