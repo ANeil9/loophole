@@ -44,7 +44,21 @@ All notable changes to Loophole are documented here.
   dashboards (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
   `<testsuite>` per scan, one `<testcase>` per finding.
 
+- **Exit-code threshold (`--fail-on`)** — choose the lowest finding
+  severity that fails a scan: `critical`, `high` (default), or `medium`.
+  Use `never` for report-only scans (fixes #44).
+- **Negation in `.loopholeignore`** — use `!pattern` to re-include
+  matching files. The last matching pattern wins (fixes #45, PR #115).
+- **Skip binary and oversized files** — skip files with a NUL byte in
+  the first 8 KB and files over the `--max-size` limit (1024 KB by
+  default; `0` disables the size limit) before scanning (fixes #49,
+  PR #114).
+
 ### Taint & coverage
+
+- **EVAL002 (JavaScript)** — also flags string or dynamically
+  constructed callback code passed to `setTimeout` or `setInterval`;
+  ordinary function callbacks are not flagged (fixes #87, PR #117).
 
 - **XSS005 (Go)** — `text/template` executed into an
   `http.ResponseWriter` is now flagged (fixes #90): unlike
