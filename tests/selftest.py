@@ -349,10 +349,10 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 38)
+        self.assertEqual(len(lines), 40)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 26)
+        self.assertEqual(len(errors), 28)
         self.assertEqual(len(warnings), 12)
         for line in lines:
             self.assertRegex(
@@ -369,7 +369,7 @@ class TestFixtures(unittest.TestCase):
             lines)
         # medium findings become ::warning, e.g. DBG001
         self.assertIn(
-            f"::warning file={fixture},line=73,title=DBG001::"
+            f"::warning file={fixture},line=85,title=DBG001::"
             "Debug mode enabled — app.run(debug=True)  # DBG001",
             lines)
         # no unescaped % may survive: every % starts %25, %0D or %0A
@@ -386,7 +386,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 26)
+        self.assertEqual(len(lines), 28)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_annotations_flag_alias(self):
