@@ -1724,6 +1724,86 @@ def rule_EVAL002(ctx):
 
 
 # ---------------------------------------------------------------------------
+# EVAL003 — PHP extract / parse_str on request data (variable overwrite)
+# ---------------------------------------------------------------------------
+
+def rule_EVAL003(ctx):
+    """extract() / parse_str() importing request data as variables (PHP)."""
+    if ctx.lang != "php":
+        return []
+    out = []
+    for name in ("extract", "parse_str"):
+        for i, line in enumerate(ctx.lines, 1):
+            # Skip method/static calls ($obj->extract(), Foo::extract()):
+            # only the global function imports into the local scope.
+            if re.search(r"(->|::)\s*" + name + r"\s*\(", line):
+                continue
+            # Every extract()/parse_str() call starting on this line,
+            # with its full argument list even when the call spans lines.
+            for args in _iter_call_args(ctx.lines, i,
+                                       r"(?<![\w>:])" + name):
+                parts = _split_top_level_args(args)
+                first = parts[0].strip() if parts else ""
+                if not first:
+                    continue
+                if name == "parse_str" and len(parts) > 1:
+                    # Two-argument form writes into an array: safe.
+                    continue
+                # Taint as of this call only: assignments after it, and
+                # reassignments to trusted data before it, do not count.
+                tainted_here = _php_tainted_asof(ctx.lines, i)
+                taint_var, taint_src = _flow_in(first, tainted_here,
+                                                ctx.lang)
+                if taint_var is None and taint_src is None:
+                    # $_SERVER['QUERY_STRING'] is the raw query string:
+                    # attacker-controlled, but not a TAINT_SOURCES entry.
+                    if re.search(
+                            r"\$_SERVER\s*\[\s*['\"]QUERY_STRING['\"]\s*\]",
+                            first):
+                        taint_src = "$_SERVER['QUERY_STRING']"
+                    elif re.fullmatch(r"\$[A-Za-z_]\w*", first):
+                        # Variable holding the query string, assigned above.
+                        for prev in ctx.lines[:i - 1]:
+                            code = prev.split("//")[0]
+                            m = re.search(
+                                r"(\$[A-Za-z_]\w*)\s*=\s*(.+)", code)
+                            if m and m.group(1) == first \
+                                    and "QUERY_STRING" in m.group(2):
+                                taint_src = "$_SERVER['QUERY_STRING']"
+                                break
+                if taint_var or taint_src:
+                    if name == "extract":
+                        out.append(ctx.hit(
+                            "EVAL003", "high",
+                            "extract() on request data (variable overwrite)",
+                            i,
+                            "extract() imports attacker-controlled array keys "
+                            "as local variables, silently overwriting e.g. "
+                            "$isAdmin or $config before the code that reads "
+                            "them.",
+                            "Never import request data into the local scope. "
+                            "Read named keys explicitly (e.g. $id = "
+                            "$_GET['id']).",
+                            taint=_taint_note(taint_var, taint_src,
+                                             "extract()")))
+                    else:
+                        out.append(ctx.hit(
+                            "EVAL003", "high",
+                            "parse_str() on request data (variable "
+                            "overwrite)", i,
+                            "parse_str() with a single argument imports "
+                            "attacker-controlled query-string keys as local "
+                            "variables, silently overwriting e.g. $isAdmin or "
+                            "$config before the code that reads them.",
+                            "Pass a second argument so the values land in an "
+                            "array instead of the local scope, or read named "
+                            "keys explicitly.",
+                            taint=_taint_note(taint_var, taint_src,
+                                             "parse_str()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # SSRF — server-side request forgery
 # ---------------------------------------------------------------------------
 
@@ -3633,7 +3713,7 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 64 rules
+# Rule registry — 65 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -3667,6 +3747,7 @@ RULES = [
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
+    ("EVAL003", ("php",), rule_EVAL003),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
@@ -3833,7 +3914,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 64 rules, fired or not) stays fast. Returns {} when the file
+    all 65 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
