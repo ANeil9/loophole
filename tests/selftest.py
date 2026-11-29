@@ -236,7 +236,7 @@ def validate_sarif(sarif, testcase):
 EXPECTED = {
     "js_vuln.js": {"SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
-                   "ERR001", "RAND001",
+                   "ERR001", "RAND001", "SSRF001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001"},
@@ -920,6 +920,32 @@ class TestFixtures(unittest.TestCase):
                                  f"line {ln}: safe counterpart flagged")
         finally:
             os.unlink(path)
+
+    def test_issue102_koa_fastify_flows(self):
+        """Issue #102: each new Koa/Fastify source must independently
+        reach a taint-aware sink — rule IDs alone would pass even if a
+        source pattern broke, since the pre-existing Express cases
+        already fire the same rules (review on PR #181)."""
+        code, findings = scan(os.path.join(FIX, "js_vuln.js"))
+        self.assertEqual(code, 1)
+        flows = [(f["rule_id"], f.get("taint_flow") or "")
+                 for f in findings]
+        # (rule, source fragment that must appear in the taint note)
+        required = [
+            ("SSRF001", "ctx.query"),    # ctx.query.url -> fetch()
+            ("SSRF001", "ctx.get"),      # ctx.get("x-target") -> fetch()
+            ("SQLI001", "ctx.query"),    # destructured ctx.query -> query
+            ("XSS001", "ctx.params"),    # ctx.params.name -> innerHTML
+            ("SQLI001", "ctx.request.body"),
+            ("SQLI001", "request.query"),  # Fastify request.query -> query
+            ("XSS001", "request.query"),   # destructured request.query
+            ("CMD001", "request.body"),    # Fastify request.body -> exec
+        ]
+        for rule, source in required:
+            self.assertTrue(
+                any(r == rule and source in taint for r, taint in flows),
+                f"{rule} via {source} not detected in js_vuln.js "
+                f"(flows: {sorted(set(flows))})")
 
     def test_deser001_php_review_fixes(self):
         """DESER001 (PHP): review fixes on PR #56 — multiline calls,

@@ -24,7 +24,8 @@ noisy output. Loophole sits in the middle:
 - **Single file, stdlib only** — no install, no dependencies, runs anywhere
   Python 3.8+ exists. Drop it into CI in seconds.
 - **Taint-aware (v1)** — it doesn't just pattern-match sinks; it tracks
-  variables assigned from request/user input (`req.query`, `request.args`,
+  variables assigned from request/user input (`req.query`, `ctx.query`
+  (Koa), `request.query` (Fastify), `request.args`,
   `$_GET`, `r.URL.Query()`, …) and flags when they *flow* into dangerous
   sinks, including direct `query($_GET['id'])` usage.
 - **Near-zero false positives** — parameterized queries, `textContent`,
@@ -357,12 +358,13 @@ path (when tracked), *why it matters*, and a *fix suggestion*.
 Loophole performs lightweight intra-file taint analysis:
 
 1. **Sources** — assignments from `req.query` / `req.body` / `req.params`,
-   `request.args` / `request.form`, `$_GET` / `$_POST` / `$_REQUEST` /
-   `$_COOKIE`, `r.URL.Query()`, `os.Args`, and friends mark a variable tainted.
-   Go also covers the frameworks real services use: gin (`c.Query()` /
-   `c.Param()` / `c.PostForm()` / `c.GetHeader()`), chi (`chi.URLParam()`),
-   gorilla/mux (`mux.Vars()`), plus `r.Header.Get()`, `r.Cookie()` and
-   request bodies (`io.ReadAll(r.Body)`).
+   `ctx.query` / `ctx.request.body` (Koa), `request.query` / `request.body`
+   (Fastify), `request.args` / `request.form`, `$_GET` / `$_POST` /
+   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, and friends mark a
+   variable tainted. Go also covers the frameworks real services use: gin
+   (`c.Query()` / `c.Param()` / `c.PostForm()` / `c.GetHeader()`), chi
+   (`chi.URLParam()`), gorilla/mux (`mux.Vars()`), plus `r.Header.Get()`,
+   `r.Cookie()` and request bodies (`io.ReadAll(r.Body)`).
 2. **Direct sources** — `query($_GET['id'])` (no intermediate variable) is
    caught too.
 3. **Formatted strings** — variables holding interpolated SQL/HTML
