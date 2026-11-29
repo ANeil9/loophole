@@ -1821,9 +1821,28 @@ def rule_SSRF001(ctx):
         "php": [r"curl_init\s*\(",
                 r"file_get_contents\s*\(\s*['\"]https?://"],
     }
+    pats = list(sinks[ctx.lang])
+    # Client-object sinks, gated on the client library being imported so a
+    # generic `session.get(...)` / `client.Get(...)` elsewhere is not matched.
+    # The Python gate needs a real import line (not a comment or docstring),
+    # and is skipped when the file also uses requests.Session, since a bare
+    # `session.get(` is then ambiguous.
+    if ctx.lang == "py":
+        imports_aio = any(re.search(r"^\s*(import\s+aiohttp\b|from\s+aiohttp\b)", l)
+                          for l in ctx.lines)
+        uses_requests_session = any(re.search(r"\brequests\.[Ss]ession\s*\(", l)
+                                    for l in ctx.lines)
+        if imports_aio and not uses_requests_session:
+            pats.append(r"\bsession\.(get|post|put|delete|request|ws_connect)\s*\(")
+    if ctx.lang == "go" and any('"net/http"' in l for l in ctx.lines):
+        # \b (not a lookbehind on '.') so selector receivers such as
+        # `s.client.Get(...)` or `c.http.Do(...)` are matched too. A receiver
+        # named `http` is an http.Client field; the package-level `http.Get`
+        # is already a sink, and the loop reports one finding per line.
+        pats.append(r"\b(client|http)\.(Get|Post|Do)\s*\(")
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        for pat in sinks[ctx.lang]:
+        for pat in pats:
             m = re.search(pat, line)
             if not m:
                 continue

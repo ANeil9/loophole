@@ -2793,6 +2793,62 @@ class TestSSRFHttpClients(unittest.TestCase):
                          f"https/http.get(tainted) must fire on lines 5-6 "
                          f"only, got lines {js_lines}")
 
+    def test_aiohttp_session_and_go_client_flagged_only_when_dynamic(self):
+        aio_sample = (
+            "import aiohttp\n"
+            "from flask import request\n"
+            "\n"
+            "@app.route('/tainted')\n"
+            "async def tainted():\n"
+            "    url = request.args.get('url')\n"
+            "    async with aiohttp.ClientSession() as session:\n"
+            "        async with session.get(url) as resp:\n"
+            "            return await resp.text()\n"
+            "\n"
+            "@app.route('/literal')\n"
+            "async def literal():\n"
+            "    async with aiohttp.ClientSession() as session:\n"
+            "        async with session.get('https://example.com/s') as resp:\n"
+            "            return await resp.text()\n"
+        )
+        go_sample = (
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "var client = &http.Client{}\n"
+            "\n"
+            "func tainted(w http.ResponseWriter, r *http.Request) {\n"
+            "\ttarget := r.FormValue(\"url\")\n"
+            "\tresp, err := client.Get(target)\n"
+            "\t_, _ = resp, err\n"
+            "}\n"
+            "\n"
+            "func literal(w http.ResponseWriter, r *http.Request) {\n"
+            "\tresp, err := client.Get(\"https://example.com/s\")\n"
+            "\t_, _ = resp, err\n"
+            "}\n"
+            "\n"
+            "type svc struct{ client *http.Client }\n"
+            "\n"
+            "func (s *svc) fetch(r *http.Request) {\n"
+            "\ttarget := r.FormValue(\"url\")\n"
+            "\tresp, err := s.client.Get(target)\n"
+            "\t_, _ = resp, err\n"
+            "}\n"
+        )
+        aio_lines = self._ssrf_lines(aio_sample, ".py")
+        go_lines = self._ssrf_lines(go_sample, ".go")
+        self.assertEqual(aio_lines, [8],
+                         f"aiohttp session.get(tainted) must fire on line 8 "
+                         f"only, got lines {aio_lines}")
+        self.assertEqual(go_lines, [11, 24],
+                         f"http.Client client.Get(tainted) must fire on lines "
+                         f"11 and 24 (selector receiver s.client) only, got "
+                         f"lines {go_lines}")
+
 
 class TestRuleExceptionDiagnostics(unittest.TestCase):
     """A crashing rule must not kill a scan, but must not be silent
