@@ -39,6 +39,12 @@ All notable changes to Loophole are documented here.
 
 ### Taint & coverage
 
+- **XSS005 (Go)** — `text/template` executed into an
+  `http.ResponseWriter` is now flagged (fixes #90): unlike
+  `html/template` it performs no contextual escaping, so user data in
+  the template lands in the page raw. Rendering plain text (email,
+  config) into another writer stays clean, as does `html/template`.
+
 - **CRY005 (Go)** — zero-IV CBC and DES now flagged (fixes #83):
   `cipher.NewCBCEncrypter`/`NewCBCDecrypter` with an inline
   `make([]byte, ...)` IV or a `make([]byte, ...)` IV variable that is

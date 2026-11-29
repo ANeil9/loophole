@@ -267,7 +267,7 @@ EXPECTED = {
                    "CMP001", "DESER002"},
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
-    "v2_vuln.go": {"SSTI001", "CORS002", "CMP001"},
+    "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -275,7 +275,8 @@ EXPECTED["php_vuln.phtml"] = EXPECTED["php_vuln.php"]
 
 CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_clean.py", "go_clean.go",
          "php_clean.php", "all_clean.js", "v2_clean.js", "v2_clean.py",
-         "v2_clean.php", "v2_clean.go", "mktemp_clean.py"]
+         "v2_clean.php", "v2_clean.go", "mktemp_clean.py",
+         "go_text_template_clean.go"]
 
 
 class TestFixtures(unittest.TestCase):

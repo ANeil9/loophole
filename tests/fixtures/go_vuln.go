@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	texttemplate "text/template"
 )
 
 var db *sql.DB
@@ -94,6 +95,12 @@ func renderBio(w http.ResponseWriter, r *http.Request) {
 	_ = out
 	_ = template.HTML(r.URL.Query().Get("bio")) // XSS005 direct source
 	_ = template.HTML("<b>" + bio + "</b>") // XSS005 concatenation
+}
+
+func renderPage(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	tmpl := texttemplate.Must(texttemplate.New("page").Parse("<h1>{{.}}</h1>"))
+	_ = tmpl.ExecuteTemplate(w, "page", name) // XSS005: text/template into ResponseWriter
 }
 
 // --- AUTH001: Go routes without auth middleware ---
