@@ -1243,6 +1243,37 @@ class TestFixtures(unittest.TestCase):
                 "keep.py should be ignored again when a later "
                 "pattern re-ignores it")
 
+    def test_fail_on_threshold(self):
+        """--fail-on sets the exit-code threshold: a medium-only tree
+        exits 0 by default, 1 with --fail-on medium, and 0 with
+        --fail-on never; a critical finding still fails --fail-on high."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "medium"}}, fh)
+
+            def code(*extra):
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", d, "--no-color",
+                     *extra],
+                    capture_output=True, text=True, cwd=ROOT)
+                return proc.returncode
+
+            self.assertEqual(code(), 0, "default should ignore medium")
+            self.assertEqual(code("--fail-on", "medium"), 1,
+                             "--fail-on medium should fail on medium")
+            self.assertEqual(code("--fail-on", "high"), 0)
+            self.assertEqual(code("--fail-on", "never"), 0)
+
+        target = os.path.join(FIX, "py_vuln.py")
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", target,
+             "--fail-on", "critical", "--no-color"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 1,
+                         "critical fixture should fail --fail-on critical")
+
     def test_severity_validation(self):
         """An unsupported --severity fails fast with a clean CLI error
         (no traceback), and a bad severity level in .loophole.json is

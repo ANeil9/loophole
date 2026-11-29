@@ -13,7 +13,7 @@ _loophole() {
     local cur prev sub
     local -a flags=(
         -h --help
-        --json --sarif --format --annotations --fix-dry --severity --exclude --max-size --no-color
+        --json --sarif --format --annotations --fix-dry --severity --fail-on --exclude --max-size --no-color
         --config --baseline --write-baseline --html --junit --gitlab --cache
         --rules --explain
     )
@@ -60,6 +60,10 @@ _loophole() {
             case "$prev" in
                 --severity)
                     COMPREPLY=( $(compgen -W "critical high medium" -- "$cur") )
+                    return 0
+                    ;;
+                --fail-on)
+                    COMPREPLY=( $(compgen -W "critical high medium never" -- "$cur") )
                     return 0
                     ;;
                 --format)

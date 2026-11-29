@@ -4920,6 +4920,12 @@ def build_parser():
                    choices=["critical", "high", "medium"],
                    help="minimum severity to display: "
                         "critical, high or medium (default: medium)")
+    s.add_argument("--fail-on", default="high", dest="fail_on",
+                   choices=["critical", "high", "medium", "never"],
+                   help="exit 1 when a finding at or above this severity "
+                        "survives filtering (default: high); 'never' "
+                        "always exits 0. Affects the exit code only, not "
+                        "what --severity reports")
     s.add_argument("--exclude", default="",
                    help="comma-separated dir names to skip")
     s.add_argument("--max-size", type=int, default=1024, metavar="KB",
@@ -5083,7 +5089,10 @@ def main(argv=None):
                 continue
         print_fix_dry(findings, files_lines)
 
-    bad = any(f.severity in ("critical", "high") for f in findings)
+    if args.fail_on == "never":
+        return 0
+    bad = any(SEV_ORDER[f.severity] <= SEV_ORDER[args.fail_on]
+              for f in findings)
     return 1 if bad else 0
 
 
