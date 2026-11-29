@@ -134,3 +134,6 @@ app.get('/find', (req, res) => {
   const re3 = new RegExp(`^${req.query.q}$`); // REDOS002 (interpolated)
   res.send(String(re.test('x') || re2.test('y') || re3.test('z')));
 });
+
+// --- Issue #97: DBG001 debug mode enabled ---
+const appConfig = { debug: true }; // DBG001

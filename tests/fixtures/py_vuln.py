@@ -164,3 +164,14 @@ async def fastapi_search(request):
 
 # --- Issue #96: cross-language secret fixtures ---
 API_KEY = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1"  # SEC001
+
+# --- Issue #97: ERR001 exception details leaked to the client ---
+import traceback
+
+
+@app.route('/error')
+def show_error():
+    try:
+        risky()
+    except Exception:
+        return traceback.format_exc()  # ERR001
