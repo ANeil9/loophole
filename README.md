@@ -250,7 +250,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (64)
+## Rules (65)
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -283,6 +283,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
+| <a name="rule-eval003"></a>EVAL003 | high | PHP `extract()` / `parse_str()` on request data (variable overwrite) |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
