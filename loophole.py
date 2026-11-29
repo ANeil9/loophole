@@ -5097,7 +5097,7 @@ def suggest_fix(finding, lines):
     if rid == "RAND001" and "Math.random()" in raw:
         new = raw.replace("Math.random()",
                           "crypto.randomInt(0, Number.MAX_SAFE_INTEGER)")
-        return raw, new, "needs: import { randomInt } from 'node:crypto'"
+        return raw, new, "needs: import crypto from 'node:crypto'"
     if rid == "RAND002" and "random.random()" in raw:
         new = raw.replace("random.random()", "secrets.SystemRandom().random()")
         return raw, new, "needs: import secrets"
