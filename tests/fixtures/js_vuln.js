@@ -112,6 +112,7 @@ const tlsOpts = { minVersion: 'TLSv1.1' }; // TLS002
 
 const crypto2 = require('crypto');
 const ecbCipher = crypto2.createCipheriv('aes-256-ecb', key, null); // CRY005
+const ivCipher = crypto2.createCipheriv('aes-256-cbc', key, '0123456789abcdef'); // CRY004
 
 function hashPassword(password) {
   return crypto2.createHash('md5').update(password).digest('hex'); // CRY001 password hash

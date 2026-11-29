@@ -53,6 +53,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 VERSION = "1.2.2"
+CACHE_VERSION = 2
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -1420,21 +1421,181 @@ def rule_CRY003(ctx):
         "Use AES-256-GCM (or ChaCha20-Poly1305) via a modern library.")
 
 
+def _js_skip_space_comments(source, i, end):
+    """Skip JavaScript whitespace and comments between tokens."""
+    while i < end:
+        if source[i].isspace():
+            i += 1
+        elif source.startswith("//", i):
+            newline = source.find("\n", i + 2, end)
+            i = end if newline < 0 else newline + 1
+        elif source.startswith("/*", i):
+            close = source.find("*/", i + 2, end)
+            i = end if close < 0 else close + 2
+        else:
+            break
+    return i
+
+
+def _js_string_end(source, i, end):
+    """Return the offset after a quoted JS string, or None if unterminated."""
+    quote = source[i]
+    i += 1
+    while i < end:
+        if source[i] == "\\":
+            i += 2
+        elif source[i] == quote:
+            return i + 1
+        else:
+            i += 1
+    return None
+
+
+def _js_template_end(source, i, end):
+    """Return the offset after a template literal, or None if unterminated."""
+    i += 1
+    while i < end:
+        if source[i] == "\\":
+            i += 2
+        elif source[i] == "`":
+            return i + 1
+        else:
+            i += 1
+    return None
+
+
+def _js_call_args(source, open_paren):
+    """Split one JS call's arguments, ignoring strings, comments, and nesting."""
+    end = len(source)
+    args = []
+    start = open_paren + 1
+    stack = []
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    i = start
+    while i < end:
+        if source.startswith("//", i):
+            newline = source.find("\n", i + 2)
+            i = end if newline < 0 else newline + 1
+        elif source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            if close < 0:
+                return None
+            i = close + 2
+        elif source[i] in "'\"":
+            i = _js_string_end(source, i, end)
+            if i is None:
+                return None
+        elif source[i] == "`":
+            i = _js_template_end(source, i, end)
+            if i is None:
+                return None
+        elif source[i] in pairs:
+            stack.append(pairs[source[i]])
+            i += 1
+        elif source[i] in ")]}":
+            if stack:
+                if source[i] != stack[-1]:
+                    return None
+                stack.pop()
+                i += 1
+            elif source[i] == ")":
+                args.append((start, i))
+                return args
+            else:
+                return None
+        elif source[i] == "," and not stack:
+            args.append((start, i))
+            start = i + 1
+            i += 1
+        else:
+            i += 1
+    return None
+
+
+def _js_static_string(source, start, end):
+    """Return a static quoted string's contents, ignoring surrounding comments."""
+    start = _js_skip_space_comments(source, start, end)
+    if start >= end:
+        return None
+    if source[start] in "'\"":
+        literal_end = _js_string_end(source, start, end)
+        if literal_end is None or _js_skip_space_comments(source, literal_end, end) != end:
+            return None
+        return source[start + 1:literal_end - 1]
+    if source[start] == "`":
+        literal_end = _js_template_end(source, start, end)
+        if (literal_end is None or "${" in source[start + 1:literal_end - 1]
+                or _js_skip_space_comments(source, literal_end, end) != end):
+            return None
+        return source[start + 1:literal_end - 1]
+    return None
+
+
+def _js_hardcoded_cipher_ivs(source):
+    """Yield offsets of static third arguments to createCipheriv calls."""
+    end = len(source)
+    i = 0
+    while i < end:
+        if source.startswith("//", i):
+            newline = source.find("\n", i + 2)
+            i = end if newline < 0 else newline + 1
+            continue
+        if source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            i = end if close < 0 else close + 2
+            continue
+        if source[i] in "'\"":
+            i = _js_string_end(source, i, end) or end
+            continue
+        if source[i] == "`":
+            i = _js_template_end(source, i, end) or end
+            continue
+        if source[i].isalpha() or source[i] in "_$":
+            token_start = i
+            i += 1
+            while i < end and (source[i].isalnum() or source[i] in "_$"):
+                i += 1
+            if source[token_start:i] != "createCipheriv":
+                continue
+            if token_start and (source[token_start - 1].isalnum()
+                                or source[token_start - 1] in "_$"):
+                continue
+            open_paren = _js_skip_space_comments(source, i, end)
+            if open_paren >= end or source[open_paren] != "(":
+                continue
+            args = _js_call_args(source, open_paren)
+            if args and len(args) >= 3:
+                arg_start, arg_end = args[2]
+                value = _js_static_string(source, arg_start, arg_end)
+                if value is not None and len(value) >= 8:
+                    yield token_start
+            continue
+        i += 1
+
+
 def rule_CRY004(ctx):
     """Hardcoded initialization vector."""
     pats = {
-        "js": [r"createCipheriv\s*\([^,]+,\s*['\"][^'\"]{8,}['\"]",
-               r"(?i)\biv\s*=\s*['\"][0-9a-fA-F]{16,}['\"]"],
+        "js": [r"(?i)\biv\s*=\s*['\"][0-9a-fA-F]{16,}['\"]"],
         "py": [r"(?i)\biv\s*=\s*[b]?['\"][^'\"]{8,}['\"]"],
         "go": [r"(?i)\biv\s*:?=\s*\[\]byte\s*\(\s*\"[^\"]{8,}\""],
         "php": [r"(?i)\$iv\s*=\s*['\"][^'\"]{8,}['\"]"],
     }
-    return regex_rule(
+    findings = regex_rule(
         ctx, "CRY004", "medium", "Hardcoded IV", pats,
         "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for "
         "GCM, can destroy confidentiality entirely.",
         "Generate a fresh random IV per encryption (crypto.randomBytes / "
         "os.urandom / crypto/rand) and store it with the ciphertext.")
+    if ctx.lang == "js":
+        source = "\n".join(ctx.lines)
+        for offset in _js_hardcoded_cipher_ivs(source):
+            line = source.count("\n", 0, offset) + 1
+            findings.append(ctx.hit(
+                "CRY004", "medium", "Hardcoded IV", line,
+                "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for GCM, can destroy confidentiality entirely.",
+                "Generate a fresh random IV per encryption (crypto.randomBytes / os.urandom / crypto/rand) and store it with the ciphertext."))
+    return findings
 
 
 # ---------------------------------------------------------------------------
@@ -4241,7 +4402,8 @@ def load_cache(path, config_hash):
         return {}
     if not isinstance(data, dict):
         return {}
-    if data.get("tool") != "loophole" or data.get("version") != VERSION:
+    if (data.get("tool") != "loophole" or data.get("version") != VERSION
+            or data.get("cache_version") != CACHE_VERSION):
         return {}
     if data.get("config") != config_hash:
         return {}
@@ -4254,6 +4416,7 @@ def save_cache(path, entries, config_hash):
     directory). A cache that cannot be written is a warning, never a
     failed scan."""
     data = {"tool": "loophole", "version": VERSION,
+            "cache_version": CACHE_VERSION,
             "config": config_hash, "entries": entries}
     tmp = path + ".tmp"
     try:
