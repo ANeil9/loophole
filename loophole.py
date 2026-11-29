@@ -4645,18 +4645,61 @@ def write_gitlab(findings, out_path):
 # Baseline: known findings you accept today, so CI only fails on NEW ones
 # ---------------------------------------------------------------------------
 
-def _baseline_key(f):
+_BASELINE_FORMAT = 2
+
+
+def _baseline_path(path, root=None):
+    """Normalize a finding path for baseline storage and comparison.
+
+    With a scan root, return a root-relative path. A single-file root is
+    normalized against its containing directory so its filename is kept.
+    Without a root, normalize the supplied spelling; callers can still use
+    that baseline with the same path spelling, while passing root enables
+    portable root-relative matching.
+    """
+    if root is None:
+        rel = os.path.normpath(path)
+    else:
+        abs_path = os.path.abspath(path)
+        abs_root = os.path.abspath(root)
+        if os.path.isfile(abs_root):
+            abs_root = os.path.dirname(abs_root)
+        try:
+            rel = os.path.relpath(abs_path, abs_root)
+        except ValueError:  # paths on different drives (Windows)
+            rel = path
+    return rel.replace(os.sep, "/")
+
+def _baseline_root(roots):
+    """Return a stable common root for a one- or multi-path scan."""
+    roots = [os.path.abspath(root) for root in roots]
+    try:
+        return os.path.commonpath(roots)
+    except ValueError:  # roots on different drives (Windows)
+        raise ValueError("a baseline cannot span scan roots on different "
+                         "drives")
+
+
+def _baseline_key(f, root=None):
     # snippet (not just line) so a finding survives small line shifts
-    return (f.rule_id, f.path, f.snippet)
+    path = _baseline_path(f.path, root)
+    return (f.rule_id, path, f.snippet)
 
 
-def write_baseline(findings, out_path):
+def write_baseline(findings, out_path, root=None):
+    """Write a baseline, using root-relative keys when root is provided.
+
+    A rootless call normalizes each finding's existing path spelling; the
+    scanner also checks that normalized path for compatibility.
+    """
     data = {
         "tool": "loophole",
         "version": VERSION,
+        "format": _BASELINE_FORMAT,
         "entries": [
-            {"rule_id": f.rule_id, "path": f.path, "line": f.line,
-             "snippet": f.snippet}
+            {"rule_id": f.rule_id, "path": f.path,
+             "normalized_path": _baseline_path(f.path, root),
+             "line": f.line, "snippet": f.snippet}
             for f in findings
         ],
     }
@@ -4666,10 +4709,24 @@ def write_baseline(findings, out_path):
 
 
 def load_baseline(path):
-    """Return the set of (rule_id, path, snippet) keys in a baseline."""
+    """Return the set of (rule_id, path, snippet) keys in a baseline.
+
+    Format 2 entries prefer normalized_path. Root-aware entries are
+    relative to the scan root; rootless entries retain a normalized form of
+    the original finding path. Older baselines lack the format marker and
+    are rejected because their paths are not comparable safely."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
-    return {(e["rule_id"], e["path"], e["snippet"])
+    baseline_format = data.get("format", 1)
+    if baseline_format == 1:
+        raise ValueError("baseline format 1 uses legacy paths; regenerate "
+                         "it with --write-baseline")
+    if baseline_format != _BASELINE_FORMAT:
+        raise ValueError("unsupported baseline format %r (this version "
+                         "supports format %d)" %
+                         (baseline_format, _BASELINE_FORMAT))
+    return {(e["rule_id"], e.get("normalized_path", e["path"]),
+             e["snippet"])
             for e in data.get("entries", [])}
 
 
@@ -4863,7 +4920,14 @@ def main(argv=None):
               f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
-        write_baseline(findings, args.write_baseline)
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot write baseline: {exc}",
+                  file=sys.stderr)
+            return 2
+        write_baseline(findings, args.write_baseline, baseline_root)
         print(f"Baseline written: {args.write_baseline} "
               f"({len(findings)} findings recorded)")
         return 0
@@ -4874,8 +4938,16 @@ def main(argv=None):
             print(f"loophole: cannot read baseline {args.baseline}: "
                   f"{exc}", file=sys.stderr)
             return 2
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot read baseline: {exc}",
+                  file=sys.stderr)
+            return 2
         findings = [f for f in findings
-                    if _baseline_key(f) not in known]
+                    if (_baseline_key(f, baseline_root) not in known and
+                        _baseline_key(f) not in known)]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
