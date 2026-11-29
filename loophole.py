@@ -258,12 +258,33 @@ TAINT_SOURCES = {
         r"sys\.argv\b",
         r"os\.environ\.get\s*\(\s*['\"]HTTP_",
     ],
-    # Go: net/http request + CLI args
+    # Go: net/http request + CLI args + framework request access
+    # (gin, chi, gorilla/mux — issue #101). Receivers are anchored so
+    # same-named methods on other objects stay silent: db.Query( is a
+    # SQL sink, not a source, and w.Header().Get( reads response
+    # headers the handler itself set.
     "go": [
         r"r\.URL\.Query\(\)",
         r"r\.FormValue\s*\(",
         r"r\.PostFormValue\s*\(",
         r"os\.Args\b",
+        # gin: *gin.Context, usually `c` (sometimes `ctx`).
+        r"(?<![A-Za-z0-9_])(c|ctx)\.(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|Cookie)\s*\(",
+        # gin request body.
+        r"(?<![A-Za-z0-9_])(c|ctx)\.Request\.Body\b",
+        # chi: chi.URLParam(r, "id").
+        r"(?<![A-Za-z0-9_])chi\.URLParam\s*\(",
+        # gorilla/mux: mux.Vars(r)["id"].
+        r"(?<![A-Za-z0-9_])mux\.Vars\s*\(",
+        # stdlib request headers / cookies (chi/mux handlers use `r`
+        # too; gin reaches the same request as c.Request).
+        r"(?<![A-Za-z0-9_])(?:r|req|c\.Request|ctx\.Request)\.Header\.Get\s*\(",
+        r"(?<![A-Za-z0-9_])(?:r|req|c\.Request|ctx\.Request)\.Cookie\s*\(",
+        # request body reads.
+        r"(?<![A-Za-z0-9_])(?:io|ioutil)\.ReadAll\s*\(\s*(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body)\b",
+        r"(?<![A-Za-z0-9_])json\.NewDecoder\s*\(\s*(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body)\s*\)\s*\.Decode\s*\(",
+        # bare request-body value.
+        r"(?<![A-Za-z0-9_])(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body)\b",
     ],
     # PHP: superglobals
     "php": [
@@ -923,7 +944,13 @@ def _sqli_go(ctx):
                                SQLI_WHY, SQLI_FIX,
                                taint=_taint_note(taint_var, taint_src,
                                                  "Query")))
-        elif taint_var and "?" not in first and "$1" not in first:
+        elif taint_var and "?" not in first and "$1" not in first \
+                and not is_string_literal(first):
+            # A bare literal cannot carry taint: flow() matches a tainted
+            # variable name as a word inside the literal, so without this
+            # a gin source line flags itself — u := c.Query("u") contains
+            # .Query("u"), and "u" is the tainted variable's name (#101).
+            # String building above is unaffected (it is checked first).
             out.append(ctx.hit(
                 "SQLI003", "high", "Tainted input into SQL query (Go)", i,
                 SQLI_WHY, SQLI_FIX,
