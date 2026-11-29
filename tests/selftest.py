@@ -2106,7 +2106,32 @@ class TestCache(unittest.TestCase):
                              "cached run must produce identical findings")
             self.assertEqual(code1, code2)
 
-    def test_cache_invalidation_on_change(self):
+    def test_cache_warm_with_multi_rule_disable(self):
+        """A config disabling two or more rules must still fingerprint
+        deterministically: the cache warms on the second run instead
+        of being discarded on a config mismatch (issue #150).
+
+        load_config stores ``disable`` as a set, and serialising a set
+        depends on the per-process hash seed, so the fingerprint of an
+        unchanged config changed on (almost) every run and load_cache
+        saw a config mismatch. Each scan_json call is a fresh process,
+        so this exercises the cross-process determinism directly."""
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump({"disable": ["SEC001", "SEC002", "SEC003",
+                                       "CRY001"]}, fh)
+            cache = os.path.join(d, "cache.json")
+            code1, data1 = scan_json(d, "--cache", cache)
+            self.assertEqual(data1["summary"]["cached"], 0,
+                             "cold cache should serve nothing")
+            code2, data2 = scan_json(d, "--cache", cache)
+            self.assertEqual(data2["summary"]["cached"], 2,
+                             "warm cache must serve both files even with "
+                             "several rules disabled")
+            self.assertEqual(data1["findings"], data2["findings"],
+                             "cached run must produce identical findings")
+            self.assertEqual(code1, code2)
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
             cache = os.path.join(d, "cache.json")
