@@ -1979,6 +1979,95 @@ class TestNosqlPhp(unittest.TestCase):
         self.assertNotIn("NOSQL001", got)
 
 
+class TestCookieSecureExplicitOff(unittest.TestCase):
+    """COOKIE001 (issue #163): cookies with Secure explicitly disabled
+    (secure: false / secure=False / 'secure' => false) must fire, while
+    secure: true controls and non-cookie `secure: false` lines stay
+    silent. The Python `httponly=False` form of the explicit-off check
+    is covered too, since the same branch now accepts `=` separators."""
+
+    def _cookie_findings(self, source, suffix):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app" + suffix)
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return [f for f in findings if f["rule_id"] == "COOKIE001"]
+
+    def test_secure_explicitly_off_js(self):
+        got = self._cookie_findings(
+            "const express = require('express');\n"
+            "const app = express();\n"
+            "app.get('/c', (req, res) => {\n"
+            "  res.cookie('session', 'abc123', "
+            "{ httpOnly: true, secure: false });\n"
+            "});\n", ".js")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie Secure explicitly off", 4)])
+
+    def test_secure_explicitly_off_py(self):
+        got = self._cookie_findings(
+            "from flask import Flask, make_response\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/c')\n"
+            "def cookies():\n"
+            "    resp = make_response('ok')\n"
+            "    resp.set_cookie('session', 'abc123', "
+            "httponly=True, secure=False)\n"
+            "    return resp\n", ".py")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie Secure explicitly off", 6)])
+
+    def test_secure_explicitly_off_php(self):
+        got = self._cookie_findings(
+            "<?php\n"
+            "setcookie('session', $sid, "
+            "['httponly' => true, 'secure' => false]);\n", ".php")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie Secure explicitly off", 2)])
+
+    def test_secure_true_controls_stay_silent(self):
+        for source, suffix in (
+                ("const express = require('express');\n"
+                 "const app = express();\n"
+                 "app.get('/c', (req, res) => {\n"
+                 "  res.cookie('session', 'abc123', "
+                 "{ httpOnly: true, secure: true, sameSite: 'lax' });\n"
+                 "});\n", ".js"),
+                ("from flask import Flask, make_response\n"
+                 "app = Flask(__name__)\n"
+                 "@app.route('/c')\n"
+                 "def cookies():\n"
+                 "    resp = make_response('ok')\n"
+                 "    resp.set_cookie('session', 'abc123', "
+                 "httponly=True, secure=True, samesite='Lax')\n"
+                 "    return resp\n", ".py"),
+                ("<?php\n"
+                 "setcookie('session', $sid, "
+                 "['httponly' => true, 'secure' => true, "
+                 "'samesite' => 'Lax']);\n", ".php")):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self._cookie_findings(source, suffix), [])
+
+    def test_secure_false_off_cookie_line_stays_silent(self):
+        got = self._cookie_findings(
+            "const opts = { secure: false };\n", ".js")
+        self.assertEqual(got, [])
+
+    def test_httponly_explicitly_off_py(self):
+        got = self._cookie_findings(
+            "from flask import Flask, make_response\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/c')\n"
+            "def cookies():\n"
+            "    resp = make_response('ok')\n"
+            "    resp.set_cookie('session', 'abc123', "
+            "httponly=False, secure=True)\n"
+            "    return resp\n", ".py")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie HttpOnly explicitly off", 6)])
+
+
 class TestPrecommit(unittest.TestCase):
     """pre-commit hook (issue #53): the hooks file parses, the hook
     entry is executable, and the entry fails on vulnerable fixtures
