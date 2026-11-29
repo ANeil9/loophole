@@ -52,6 +52,18 @@ def calc():
     return str(eval(expr))  # EVAL001 critical (tainted)
 
 
+@app.route('/run')
+def run():
+    code = request.args.get('c')  # tainted
+    exec(code)  # EVAL001 (issue #88)
+
+
+@app.route('/compile')
+def compile_code():
+    code = request.args.get('code')  # tainted
+    return compile(code, '<s>', 'eval')  # EVAL001 (issue #88)
+
+
 def make_otp():
     return str(random.randint(100000, 999999))  # RAND002
 

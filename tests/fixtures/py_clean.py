@@ -136,3 +136,8 @@ async def fastapi_get_safe(request):
 def django_run_safe(request):
     cmd = request.POST["cmd"]
     subprocess.run(["/usr/bin/echo", cmd], shell=False)  # CMD002-safe
+
+
+# --- Issue #88: exec()/compile() on literal strings stay clean ---
+exec("x = 1")  # EVAL001-safe: literal string, nothing dynamic
+compile("x = 1", "<string>", "exec")  # EVAL001-safe: constant source

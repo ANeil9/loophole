@@ -281,7 +281,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
 | <a name="rule-cry003"></a>CRY003 | high | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
-| <a name="rule-eval001"></a>EVAL001 | critical | `eval()` with dynamic input |
+| <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
