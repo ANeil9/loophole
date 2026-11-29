@@ -83,3 +83,7 @@ eval($raw); // EVAL001 (php://input taint)
 
 $token = mt_rand(0, 999999); // RAND004 (weak randomness for token)
 
+$users = (new MongoDB\Client('mongodb://localhost'))->app->users;
+$users->findOne(['user' => $_POST['u']]); // NOSQL001 (operator injection via superglobal array)
+$users->find(['$where' => $_GET['js']]); // NOSQL001 ($where from request)
+

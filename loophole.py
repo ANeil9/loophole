@@ -2001,7 +2001,20 @@ _NOSQL_SINKS = {
           r"deleteMany|replaceOne|aggregate|countDocuments)\s*\(",
     "py": r"\.(find|find_one|update_one|update_many|delete_one|"
           r"delete_many|aggregate|count_documents)\s*\(",
+    "php": r"->(find|findOne|findOneAndUpdate|findOneAndDelete|updateOne|"
+           r"updateMany|deleteOne|deleteMany|replaceOne|aggregate|"
+           r"countDocuments)\s*\(",
 }
+
+# PHP scalar casts of a superglobal read ((int)$_GET['x'], intval($_GET['x'])):
+# the value is a scalar, so it cannot smuggle an operator array or $where.
+_PHP_SCALAR_SRC_RE = re.compile(
+    r"\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*"
+    r"\$_(?:GET|POST|REQUEST|COOKIE)\[[^\]]*\]"
+    r"|\b(?:intval|floatval|boolval)\s*\(\s*"
+    r"\$_(?:GET|POST|REQUEST|COOKIE)\[[^\]]*\]\s*\)")
+_PHP_SCALAR_ONLY_RE = re.compile(
+    r"\s*(?:" + _PHP_SCALAR_SRC_RE.pattern + r")\s*;?\s*")
 
 
 def rule_NOSQL001(ctx):
@@ -2010,12 +2023,23 @@ def rule_NOSQL001(ctx):
     sink = _NOSQL_SINKS.get(ctx.lang)
     if not sink:
         return out
+    # The PHP sink pattern is a bare method-name match, so it only applies
+    # to files that use the MongoDB library (not e.g. Doctrine ORM repos).
+    if ctx.lang == "php" and not any("MongoDB" in l for l in ctx.lines):
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
         if not m:
             continue
         args = line[m.start():]
+        if ctx.lang == "php":
+            args = _PHP_SCALAR_SRC_RE.sub("0", args)
         taint_var, taint_src = ctx.flow(args, i)
+        if (ctx.lang == "php" and taint_var
+                and _PHP_SCALAR_ONLY_RE.fullmatch(
+                    ctx.taint_asof(i).get(taint_var, ""))):
+            # $uid = (int)$_GET['id'] carries a scalar, not a structure
+            taint_var = taint_src = None
         if taint_var or taint_src or "$where" in args:
             out.append(ctx.hit(
                 "NOSQL001", "high", "NoSQL injection (query from input)",
@@ -3333,7 +3357,7 @@ RULES = [
     ("ERR001", ("js", "py", "go", "php"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
-    ("NOSQL001", ("js", "py"), rule_NOSQL001),
+    ("NOSQL001", ("js", "py", "php"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
