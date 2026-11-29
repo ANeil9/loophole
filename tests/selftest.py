@@ -1068,8 +1068,8 @@ class TestFixtures(unittest.TestCase):
             "User.where(\"name = ?\", name)\n"                    # 5 silent (?)
             "system(copy)\n"                                    # 6 CMD005 critical
             "system(\"ls\", \"-la\")\n"                           # 7 silent (array)
-            "eval(copy)\n"                                      # 8 EVAL004 critical
-            "eval(\"1+1\")\n"                                    # 9 silent (literal)
+            "eval(copy)\n"                                      # 8 EVAL004 critical  # loophole: skip=EVAL001
+            "eval(\"1+1\")\n"                                    # 9 silent (literal)  # loophole: skip=EVAL001
             "obj = Marshal.load(copy)\n"                         # 10 DESER003 high
             "obj2 = Marshal.load(\"fixed\")\n"                    # 11 silent (literal)
             "doc = YAML.load(copy)\n"                            # 12 DESER003 high
@@ -1079,7 +1079,7 @@ class TestFixtures(unittest.TestCase):
             "dice = rand(1..6)\n"                               # 16 silent
             "# system(cmd) in a comment\n"                       # 17 silent
             "x = 1 # params[:id] in a comment\n"                 # 18
-            "eval(x)\n"                                         # 19 EVAL004, no taint
+            "eval(x)\n"                                         # 19 EVAL004, no taint  # loophole: skip=EVAL001
         )
         with tempfile.NamedTemporaryFile(
                 suffix=".rb", mode="w", delete=False) as tmp:
@@ -1130,14 +1130,14 @@ class TestFixtures(unittest.TestCase):
             "User.where(q)\n"                                   # 10 SQLI005
             "User.where({name: name})\n"                         # 11 silent (braced hash)
             "User.where(params[:sql])\n"                         # 12 SQLI005 direct
-            "exec(params[:cmd])\n"                               # 13 CMD005 critical
+            "exec(params[:cmd])\n"                               # 13 CMD005 critical  # loophole: skip=EVAL001
             "where(\"id = #{params[:id]}\")\n"                    # 14 SQLI005 unqualified
             "obj = Marshal.restore(params[:data])\n"             # 15 DESER003
             "Open3.popen2e(\"sh -c #{params[:cmd]}\")\n"          # 16 CMD005
             "target.instance_eval(params[:code])\n"              # 17 EVAL004
             "binding.eval(params[:code])\n"                      # 18 EVAL004
             "%x!echo #{params[:msg]}!\n"                         # 19 CMD005
-            "eval(\"prefix\" + params[:code])\n"                 # 20 EVAL004 concat
+            "eval(\"prefix\" + params[:code])\n"                 # 20 EVAL004 concat  # loophole: skip=EVAL001
             "s = 'a #{params[:y]}'\n"                           # 21 literal '#{' text
             "User.where(s)\n"                                   # 22 silent
             "q = \"id = #{params[:id]}\"\n"                      # 23
