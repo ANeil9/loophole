@@ -211,3 +211,41 @@ def show_error():
         risky()
     except Exception:
         return traceback.format_exc()  # ERR001
+
+
+# --- Issue #85: XSS006 — Python template escaping bypasses ---
+from django.utils.safestring import mark_safe
+from markupsafe import Markup
+from jinja2 import Environment
+from flask import render_template_string
+
+
+def hello(request):
+    return mark_safe(request.GET['q'])  # XSS006 (tainted)
+
+
+def welcome(request):
+    name = request.GET['name']  # tainted (Django)
+    return Markup(f"<b>{name}</b>")  # XSS006 (interpolated)
+
+
+@app.route('/shout')
+def shout():
+    q = request.args.get('q')  # tainted
+    return mark_safe("<b>" + q + "</b>")  # XSS006 (concatenated)
+
+
+@app.route('/greet')
+def greet():
+    name = request.args.get('name')  # tainted
+    html = "<b>" + name + "</b>"
+    return mark_safe(html)  # XSS006 (non-literal variable)
+
+
+@app.route('/tpl')
+def tpl():
+    name = request.args.get('name')  # tainted
+    return render_template_string("Hello {{ name|safe }}", name=name)  # XSS006 (|safe)
+
+
+env = Environment(autoescape=False)  # XSS006 (autoescape off)
