@@ -307,7 +307,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cmp001"></a>CMP001 | medium | Secret/token compared with `==`/`===` instead of a constant-time compare |
 | <a name="rule-redir002"></a>REDIR002 | medium | DOM open redirect — `location` assigned from user input (JS/TS) |
 | <a name="rule-xxe002"></a>XXE002 | high | XXE — libxmljs entity expansion enabled (`noent`/`dtdload`) |
-| <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values |
+| <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values, Go `text/template` executed into an HTTP response |
 | <a name="rule-deser002"></a>DESER002 | high | `jsonpickle.decode` (Python) / `v8.deserialize` (JS) on dynamic data |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint

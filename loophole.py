@@ -3285,12 +3285,14 @@ def rule_XXE002(ctx):
 
 # ---------------------------------------------------------------------------
 # XSS005 — framework HTML-injection sinks beyond innerHTML (JS), plus Go
-# html/template escaping bypass via template.HTML
+# html/template escaping bypass via template.HTML, and text/template
+# rendered into HTTP responses (no escaping at all)
 # ---------------------------------------------------------------------------
 
 def rule_XSS005(ctx):
     """insertAdjacentHTML, Vue v-html, Angular bypassSecurityTrust* (js);
-    template.HTML() on dynamic values (go)."""
+    template.HTML() on dynamic values, and text/template executed into
+    an http.ResponseWriter (go)."""
     out = []
     if ctx.lang == "go":
         go_why = ("template.HTML marks a string as trusted HTML, "
@@ -3314,6 +3316,61 @@ def rule_XSS005(ctx):
                 "Dynamic content via template.HTML (escaping bypass)", i,
                 go_why, go_fix,
                 taint=_taint_note(taint_var, taint_src, "template.HTML")))
+        # text/template executed into an HTTP response: unlike
+        # html/template it performs no contextual escaping at all, so
+        # any user-controlled value in the template data lands in the
+        # page raw. Only flag when the file imports text/template AND
+        # the template is executed into an http.ResponseWriter;
+        # rendering plain text (email, config) into another writer
+        # stays clean. Template variables are tracked back to the
+        # text/template package so an html/template variable in a
+        # file that also imports text/template is not flagged.
+        text = "\n".join(ctx.lines)
+        if '"text/template"' in text and "http.ResponseWriter" in text:
+            writers = set(re.findall(
+                r"(\w+)\s+http\.ResponseWriter", text))
+            pkg = "template"
+            for line in ctx.lines:
+                m = re.search(r"(\w+)\s+\"text/template\"", line)
+                if m:
+                    pkg = m.group(1)
+                    break
+            tmpls = set()
+            for line in ctx.lines:
+                m = re.search(
+                    r"(?:^|\s)(?:var\s+)?(\w+)\s*(?:,\s*\w+\s*)?[:=]\s*"
+                    r".*\b" + re.escape(pkg) +
+                    r"\.(?:New|Must|ParseFiles|ParseGlob|Parse)\s*\(",
+                    line)
+                if m:
+                    tmpls.add(m.group(1))
+            tt_why = ("text/template performs no contextual escaping "
+                      "at all — unlike html/template, it writes values "
+                      "into the page raw. Executing it into an "
+                      "http.ResponseWriter means any user-controlled "
+                      "value in the template data reaches the browser "
+                      "unescaped: stored/reflected XSS.")
+            tt_fix = ("Import html/template instead of text/template "
+                      "for anything rendered as HTML. Keep text/template "
+                      "only for plain-text output (emails, config "
+                      "files) that never reaches a browser.")
+            for i, line in enumerate(ctx.lines, 1):
+                args = call_args(line, r"\.(?:Execute|ExecuteTemplate)")
+                if args is None:
+                    continue
+                m = re.search(r"\.(?:Execute|ExecuteTemplate)\s*\(", line)
+                recv = line[:m.start()].rstrip()
+                last = re.search(r"(\w+)\s*$", recv)
+                inline = re.search(r"\b" + re.escape(pkg) + r"\.",
+                                   line[:m.start()])
+                if last is None or (last.group(1) not in tmpls
+                                    and not inline):
+                    continue
+                if _first_arg(args).strip() in writers:
+                    out.append(ctx.hit(
+                        "XSS005", "high",
+                        "text/template executed into HTTP response "
+                        "(no HTML escaping)", i, tt_why, tt_fix))
         return out
     why = ("These APIs inject raw HTML into the DOM, bypassing the "
            "framework's automatic escaping. With user-influenced "
