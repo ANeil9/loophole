@@ -249,3 +249,25 @@ def tpl():
 
 
 env = Environment(autoescape=False)  # XSS006 (autoescape off)
+
+
+# --- Issue #89: Django .raw()/.extra() and SQLAlchemy text() SQLi ---
+from sqlalchemy import text
+
+
+def django_raw_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    users = User.objects.raw("SELECT * FROM users WHERE name = '%s'" % name)  # SQLI002 % format
+    return users
+
+
+def django_extra_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    users = User.objects.extra(where=["name = '%s'" % name])  # SQLI002 % format
+    return users
+
+
+def sqlalchemy_text_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    q = text(f"SELECT * FROM users WHERE name = '{name}'")  # SQLI002 f-string
+    return q

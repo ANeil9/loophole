@@ -360,10 +360,10 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 50)
+        self.assertEqual(len(lines), 53)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 37)
+        self.assertEqual(len(errors), 40)
         self.assertEqual(len(warnings), 13)
         for line in lines:
             self.assertRegex(
@@ -397,7 +397,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 37)
+        self.assertEqual(len(lines), 40)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_annotations_flag_alias(self):
