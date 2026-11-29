@@ -239,6 +239,21 @@ TAINT_SOURCES = {
     # JS/TS: express-style request objects, CLI args
     "js": [
         r"req\.(query|body|params|headers|cookies)\b",
+        # Koa: input lives on ctx.query / ctx.params / ctx.request.body,
+        # and on the header accessor ctx.get(...). Boundaries are
+        # identifier-aware: (?<![\w$]) keeps myctx.query out (and, as
+        # \w is Unicode-aware, a Unicode-prefixed ...ctx out) while
+        # still matching this.ctx.query; (?![\w$]) keeps
+        # ctx.queryString and ctx.query$custom out.
+        r"(?<![\w$])ctx\.(query|params|request\.body|request\.query)(?![\w$])",
+        r"(?<![\w$])ctx\.get\s*\(",
+        # Full-name `request` objects: Fastify's canonical
+        # (request, reply) signature and Express code that names the
+        # object `request` instead of `req`. Same boundaries as above:
+        # myrequest.query stays out, request.query$custom stays out.
+        r"(?<![\w$])request\.(query|body|params|headers|cookies)(?![\w$])",
+        # Fastify: the raw Node request object.
+        r"(?<![\w$])request\.raw(?![\w$])",
         r"process\.argv\b",
         r"location\.search\b",
         r"new\s+URLSearchParams\b",
