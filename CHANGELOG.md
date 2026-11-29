@@ -64,6 +64,17 @@ All notable changes to Loophole are documented here.
   checked on the payload argument only, and sources named only in
   comments do not taint a variable.
 
+### Rule updates
+
+- **COOKIE001** — cookies with `Secure` explicitly disabled are now
+  flagged (fixes #163): `res.cookie(..., { httpOnly: true,
+  secure: false })` (JS), `set_cookie(..., httponly=True,
+  secure=False)` (Python) and `setcookie(..., ['secure' => false])`
+  (PHP) fire "Cookie Secure explicitly off" (medium). Cookies with no
+  `secure` key at all stay silent, as do `secure: true` controls, and
+  the explicit-off check now also catches the Python
+  `httponly=False` form. Fixtures in `v2_vuln.*` cover the new cases.
+
 ### Tests
 
 - **Cross-language secret/crypto fixtures (fixes #96)** — SEC001 now
