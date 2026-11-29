@@ -3137,7 +3137,7 @@ _COOKIE_FIX = ("Set HttpOnly, Secure and SameSite on session cookies: "
 
 
 def rule_COOKIE001(ctx):
-    """Cookies set without HttpOnly (explicit off, or not mentioned)."""
+    """Cookies set without HttpOnly / Secure (explicit off, or not mentioned)."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
@@ -3149,7 +3149,7 @@ def rule_COOKIE001(ctx):
                 "Session cookie flag disabled in settings", i,
                 _COOKIE_WHY, _COOKIE_FIX))
             continue
-        if re.search(r"(?i)httponly['\"]?\s*(?::|=>)\s*false", line):
+        if re.search(r"(?i)httponly['\"]?\s*(?::|=>|=)\s*false", line):
             out.append(ctx.hit(
                 "COOKIE001", "medium", "Cookie HttpOnly explicitly off",
                 i, _COOKIE_WHY, _COOKIE_FIX))
@@ -3163,6 +3163,12 @@ def rule_COOKIE001(ctx):
             heuristic = bool(re.search(r"\.set_cookie\s*\(", line))
         elif ctx.lang == "php":
             heuristic = bool(re.search(r"\bset(raw)?cookie\s*\(", line))
+        if heuristic and re.search(
+                r"(?i)secure['\"]?\s*(?::|=>|=)\s*false", line):
+            out.append(ctx.hit(
+                "COOKIE001", "medium", "Cookie Secure explicitly off",
+                i, _COOKIE_WHY, _COOKIE_FIX))
+            continue
         if heuristic and "httponly" not in low:
             out.append(ctx.hit(
                 "COOKIE001", "medium",
