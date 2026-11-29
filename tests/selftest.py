@@ -258,7 +258,7 @@ EXPECTED = {
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "TLS002", "CRY005", "LOG001", "LDAP001",
-                     "RAND004", "JWT001", "JWT002"},
+                     "RAND004", "JWT001", "JWT002", "NOSQL001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -1747,6 +1747,44 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(clean_report["vulnerabilities"], [])
         self.assertEqual(clean_report["scan"]["type"], "sast")
         self.assertEqual(clean_report["scan"]["status"], "success")
+
+
+class TestNosqlPhp(unittest.TestCase):
+    """NOSQL001 on PHP: MongoDB library calls only, scalar casts silent."""
+
+    def _nosql_ids(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.php")
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return rule_ids(findings)
+
+    def test_superglobal_operator_injection_flagged(self):
+        got = self._nosql_ids(
+            "<?php\n"
+            "$client = new MongoDB\\Client('mongodb://localhost');\n"
+            "$users = $client->app->users;\n"
+            "$users->findOne(['user' => $_POST['u']]);\n")
+        self.assertIn("NOSQL001", got,
+                      f"expected rules not fired: {sorted(['NOSQL001'])} "
+                      f"(got {sorted(got)})")
+
+    def test_scalar_cast_variable_not_flagged(self):
+        got = self._nosql_ids(
+            "<?php\n"
+            "use MongoDB\\Collection;\n"
+            "$uid = (int) $_GET['id'];\n"
+            "$users->find(['_id' => $uid]);\n"
+            "$users->find(['_id' => (int) $_GET['id']]);\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_non_mongo_repository_not_flagged(self):
+        got = self._nosql_ids(
+            "<?php\n"
+            "$repo = $em->getRepository(User::class);\n"
+            "$repo->find($_GET['id']);\n")
+        self.assertNotIn("NOSQL001", got)
 
 
 class TestPrecommit(unittest.TestCase):

@@ -52,3 +52,10 @@ $token = bin2hex(random_int(0, PHP_INT_MAX)); // RAND004-safe: CSPRNG
 <form action="<?php echo htmlspecialchars($_SERVER['PHP_SELF'], ENT_QUOTES, 'UTF-8'); ?>"></form> <!-- XSS004-safe: escaped -->
 $otp = random_int(100000, 999999); // RAND004-safe: CSPRNG
 
+$users = (new MongoDB\Client('mongodb://localhost'))->app->users;
+// NOSQL001-safe: query built from scalar casts only
+$users->findOne(['user' => (string) 'alice']);
+$uid = (int) $_GET['id'];
+$users->find(['_id' => $uid]);
+$users->updateOne(['age' => (int) $_POST['age']], ['$set' => ['seen' => true]]);
+
