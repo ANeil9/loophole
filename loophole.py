@@ -14,7 +14,7 @@ Usage:
                                     [--html report.html] [--junit report.xml]
                                     [--gitlab gl-sast-report.json]
                                     [--fix-dry]
-                                    [--severity critical,high]
+                                    [--severity critical]
                                     [--exclude dir1,dir2] [--no-color]
                                     [--config .loophole.json]
                                     [--baseline base.json]
