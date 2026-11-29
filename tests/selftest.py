@@ -582,6 +582,63 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(listing_count.group(1), total.group(1),
                          "action.yml rule count differs from --rules")
 
+    def test_action_config_baseline_inputs(self):
+        """action.yml exposes config/baseline inputs (issue #148) and
+        passes them to the scanner only when set."""
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
+            action = fh.read()
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--help"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0)
+        # CLI help text per flag, with wrapped lines joined.
+        help_lines = proc.stdout.splitlines()
+        cli_help = {}
+        for i, line in enumerate(help_lines):
+            m = re.match(r"  (--[a-z-]+) FILE\s+(.*)$", line)
+            if not m:
+                continue
+            parts = [m.group(2)]
+            for cont in help_lines[i + 1:]:
+                if re.match(r"  --", cont) or not cont.strip():
+                    break
+                parts.append(cont.strip())
+            cli_help[m.group(1)] = " ".join(parts)
+        for name, flag in (("config", "--config"),
+                           ("baseline", "--baseline")):
+            # Input declared with an empty-string default ("not passed").
+            block = re.search(rf"^  {name}:\n((?:    .*\n)+)", action,
+                              re.MULTILINE)
+            self.assertIsNotNone(block, f"action.yml has no {name} input")
+            self.assertIn('default: ""', block.group(1),
+                          f"{name} input must default to empty string")
+            desc = re.search(r'description: "(.*)"', block.group(1))
+            self.assertIsNotNone(desc, f"{name} input has no description")
+            # Description matches the CLI help text for the flag (the
+            # baseline description extends it with the pass/fail
+            # semantics the issue asks to document).
+            self.assertIn(flag, cli_help, f"no --help text for {flag}")
+            cli_words = cli_help[flag].split()
+            self.assertTrue(desc.group(1).lower().startswith(
+                " ".join(cli_words[:6]).lower()),
+                f"{name} description does not match CLI help")
+            # Env-var indirection, passed through only when non-empty.
+            env = f"SCAN_{name.upper()}: ${{{{ inputs.{name} }}}}"
+            self.assertIn(env, action,
+                          f"action.yml does not wire inputs.{name} to an env var")
+            self.assertIn(f'if [ -n "$SCAN_{name.upper()}" ]; then',
+                          action,
+                          f"{name} is not passed only when non-empty")
+            self.assertIn(f'args+=({flag} "$SCAN_{name.upper()}")', action,
+                          f"{name} is not appended to the scanner args")
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for name in ("config", "baseline"):
+            self.assertIn(f"`{name}`", readme,
+                          f"README does not document the {name} input")
+        self.assertIn("baseline: loophole-baseline.json", readme,
+                      "README has no baseline-adoption example")
+
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
         description and fix text for each, exit 0."""

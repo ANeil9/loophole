@@ -171,6 +171,8 @@ Options (all optional):
 | `severity` | `medium` | Minimum severity to report: `critical`, `high` or `medium` |
 | `fail-on` | `high` | Lowest severity that fails the scan: `critical`, `high`, `medium` or `never` (report-only). `severity` still controls which findings are reported |
 | `exclude` | — | Comma-separated directory names to skip |
+| `config` | — | Config file (default: `.loophole.json` in the scanned root, if present) |
+| `baseline` | — | Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
 | `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
 | `python-version` | `3.12` | Python version used to run the scanner |
@@ -182,6 +184,32 @@ Example — scan only `src`, never block the build:
         with:
           path: src
           fail-on-findings: "false"
+```
+
+Example — adopt Loophole on a legacy codebase with a baseline:
+
+```yaml
+      - uses: rootsiemen/loophole@v1
+        with:
+          baseline: loophole-baseline.json
+```
+
+Generate the baseline first and commit it:
+
+```bash
+python3 loophole.py scan . --write-baseline loophole-baseline.json
+```
+
+Findings already recorded in the baseline are hidden, so the workflow
+passes on the known findings — but any new finding still fails the build,
+which is how a legacy codebase adopts the scanner without failing every
+build on day one. A `config` input works the same way for a
+`.loophole.json` kept in a non-standard location:
+
+```yaml
+      - uses: rootsiemen/loophole@v1
+        with:
+          config: config/loophole.json
 ```
 
 ## Pre-commit
