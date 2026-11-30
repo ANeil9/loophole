@@ -5582,6 +5582,37 @@ def explain_rule(rule_id):
     return 0
 
 
+def rule_catalogue_entry(rule_id):
+    """One machine-readable catalogue entry for a rule ID (issue #149).
+
+    The five fields `scan --rules --json` emits, taken from the same
+    source `--explain` uses: id, languages, severity and title (the
+    first variant's, matching get_rule_info) and help_uri. Returns
+    None when the ID is unknown or the rule has no metadata.
+    """
+    info = get_rule_info(rule_id)
+    if info is None or not info["variants"]:
+        return None
+    return {"id": info["id"],
+            "languages": info["languages"],
+            "severity": info["severity"],
+            "title": info["variants"][0]["title"],
+            "help_uri": rule_help_uri(info["id"])}
+
+
+def write_rules_json(out_path):
+    """Write the rule catalogue (issue #149): one JSON object per
+    built-in rule, in RULES order. Returns the path written."""
+    catalogue = []
+    for rule_id, _langs, _func in RULES:
+        entry = rule_catalogue_entry(rule_id)
+        if entry is not None:
+            catalogue.append(entry)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(catalogue, fh, indent=2)
+    return out_path
+
+
 # ---------------------------------------------------------------------------
 # Inline suppressions:
 #   # loophole: skip              -> every rule on the line
@@ -6973,7 +7004,8 @@ def build_parser():
                    help="one or more files or directories to scan "
                         "(not needed with --rules or --explain)")
     s.add_argument("--json", dest="json_out", metavar="FILE",
-                   help="write findings as JSON")
+                   help="write findings as JSON (with --rules: the "
+                        "rule catalogue as JSON)")
     s.add_argument("--sarif", dest="sarif_out", metavar="FILE",
                    help="write findings as SARIF 2.1.0")
     s.add_argument("--format", default="text",
@@ -7063,6 +7095,14 @@ def main(argv=None):
     if args.command == "scan" and args.rules:
         rules_config = load_config(args.config,
                                    args.paths[0] if args.paths else ".")
+        if args.json_out:
+            # Machine-readable catalogue (issue #149); the plain
+            # --rules table below stays byte-identical.
+            if not _write_report(
+                    lambda: write_rules_json(args.json_out),
+                    args.json_out, "JSON report"):
+                return 2
+            return 0
         for rid, langs, _fn in RULES:
             print(f"{rid:10} {rule_cwe(rid):10} {','.join(langs)}")
         for rule in rules_config.get("custom_rules", []):
