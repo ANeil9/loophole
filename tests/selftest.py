@@ -3033,13 +3033,13 @@ class TestCache(unittest.TestCase):
 
     def test_pre_cwe_cache_version_is_rejected(self):
         """Follow-up bot review on PR #112: CACHE_VERSION was bumped
-        to 3 when the per-finding CWE field was added, so a cache
-        written as version 2 must be rescanned — a stale COOKIE001
-        entry must not report the rule default instead of CWE-1004."""
+        to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
+        cache written as version 3 must be rescanned — a stale EVAL003
+        entry must not keep reporting CWE-95."""
         sys.path.insert(0, ROOT)
         import loophole
-        self.assertEqual(loophole.CACHE_VERSION, 3,
-                         "CACHE_VERSION must be 3 after the CWE field")
+        self.assertEqual(loophole.CACHE_VERSION, 4,
+                         "CACHE_VERSION must be 4 after the EVAL003 remap")
         self.assertEqual(loophole.VERSION, "1.2.2",
                          "VERSION must stay unchanged by the cache bump")
         with tempfile.TemporaryDirectory() as d:
@@ -3048,13 +3048,13 @@ class TestCache(unittest.TestCase):
             scan_json(d, "--cache", cache)
             with open(cache) as fh:
                 stored = json.load(fh)
-            stored["cache_version"] = 2
+            stored["cache_version"] = 3
             with open(cache, "w") as fh:
                 json.dump(stored, fh)
             _, data = scan_json(d, "--cache", cache)
             self.assertEqual(
                 data["summary"]["cached"], 0,
-                "cache_version 2 entries must be rescanned, not served")
+                "cache_version 3 entries must be rescanned, not served")
 
     def test_cache_with_baseline(self):
         """Baseline filtering applies after cache retrieval, so a warm

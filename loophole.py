@@ -53,7 +53,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 VERSION = "1.2.2"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -5213,8 +5213,9 @@ RULE_CWE = {
     # password hashing (CWE-916).
     "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY003": "CWE-327",
     "CRY004": "CWE-329", "CRY005": "CWE-327",
-    # Code / eval injection (CWE-95); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-95", "EVAL004": "CWE-95", "SSTI001": "CWE-1336",
+    # Code / eval injection (CWE-95); PHP external variable
+    # modification (CWE-473); template injection (CWE-1336).
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -5278,6 +5279,7 @@ _CWE_NAMES = {
     "CWE-352": "Cross-Site Request Forgery (CSRF)",
     "CWE-377": "Insecure Temporary File",
     "CWE-434": "Unrestricted Upload of File with Dangerous Type",
+    "CWE-473": "PHP External Variable Modification",
     "CWE-489": "Active Debug Code",
     "CWE-502": "Deserialization of Untrusted Data",
     "CWE-532": "Insertion of Sensitive Information into Log File",
