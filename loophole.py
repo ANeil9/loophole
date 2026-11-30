@@ -6688,6 +6688,25 @@ def build_parser():
     return p
 
 
+def _write_report(write, out_path, label):
+    """Run a report writer, reporting an unwritable path cleanly.
+
+    Returns True when the report was written. A failed write used to
+    escape as a raw traceback with exit code 1 — indistinguishable
+    from "findings found" — so CI could not tell a broken report path
+    from a dirty scan (issue #203). Only OSError is caught: anything
+    else is a bug in the writer and should still surface.
+    """
+    try:
+        write()
+    except OSError as exc:
+        print(f"loophole: cannot write {out_path}: "
+              f"{exc.strerror or exc}", file=sys.stderr)
+        return False
+    print(f"{label}: {out_path}")
+    return True
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -6763,7 +6782,12 @@ def main(argv=None):
             print(f"loophole: cannot write baseline: {exc}",
                   file=sys.stderr)
             return 2
-        write_baseline(findings, args.write_baseline, baseline_root)
+        try:
+            write_baseline(findings, args.write_baseline, baseline_root)
+        except OSError as exc:
+            print(f"loophole: cannot write {args.write_baseline}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
+            return 2
         print(f"Baseline written: {args.write_baseline} "
               f"({len(findings)} findings recorded)")
         return 0
@@ -6798,9 +6822,12 @@ def main(argv=None):
                         f"({args.cache})"))
 
     if args.json_out:
-        write_json(findings, args.json_out, ignored, cached=cached,
-                   skipped=skipped, rule_errors=len(_rule_errors))
-        print(f"JSON report: {args.json_out}")
+        if not _write_report(
+                lambda: write_json(findings, args.json_out, ignored,
+                                   cached=cached, skipped=skipped,
+                                   rule_errors=len(_rule_errors)),
+                args.json_out, "JSON report"):
+            return 2
     if args.sarif_out:
         # Custom rules come from every root's config; dedupe by id so
         # a rule defined under two roots gets one SARIF card.
@@ -6811,17 +6838,26 @@ def main(argv=None):
                 if rule.get("id") not in seen_custom:
                     seen_custom.add(rule.get("id"))
                     custom_rules.append(rule)
-        write_sarif(findings, args.sarif_out, custom_rules)
-        print(f"SARIF report: {args.sarif_out}")
+        if not _write_report(
+                lambda: write_sarif(findings, args.sarif_out,
+                                    custom_rules),
+                args.sarif_out, "SARIF report"):
+            return 2
     if args.html_out:
-        write_html(findings, args.html_out)
-        print(f"HTML report: {args.html_out}")
+        if not _write_report(
+                lambda: write_html(findings, args.html_out),
+                args.html_out, "HTML report"):
+            return 2
     if args.junit_out:
-        write_junit(findings, args.junit_out)
-        print(f"JUnit report: {args.junit_out}")
+        if not _write_report(
+                lambda: write_junit(findings, args.junit_out),
+                args.junit_out, "JUnit report"):
+            return 2
     if args.gitlab_out:
-        write_gitlab(findings, args.gitlab_out)
-        print(f"GitLab SAST report: {args.gitlab_out}")
+        if not _write_report(
+                lambda: write_gitlab(findings, args.gitlab_out),
+                args.gitlab_out, "GitLab SAST report"):
+            return 2
     if args.fix_dry:
         print(color.bold("\n── Suggested fixes (dry run — nothing modified) ──\n"))
         files_lines = {}
