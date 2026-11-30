@@ -268,7 +268,7 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
-    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005"},
+    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -295,6 +295,15 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(
                     code, 1,
                     f"{name}: exit code should be 1 (critical/high present)")
+                if name == "ruby_vuln.rb":
+                    with open(os.path.join(FIX, name), encoding="utf-8") as fh:
+                        sha1_line = next(
+                            i for i, line in enumerate(fh, 1)
+                            if "Digest::SHA1" in line)
+                    self.assertTrue(
+                        any(f["rule_id"] == "CRY002" and f["line"] == sha1_line
+                            for f in findings),
+                        "the Ruby SHA-1 fixture line must report CRY002")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
@@ -1172,6 +1181,38 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(by_key[("EVAL004", 19)].severity, "critical")
             self.assertFalse(by_key[("EVAL004", 19)].taint,
                              "line 19: comment-only source must not taint")
+        finally:
+            os.unlink(path)
+
+    def test_ruby_password_hash_rules(self):
+        """Ruby digest checks span lines and ignore comments."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "Digest::MD5.hexdigest(\n"
+            "  user_password\n"
+            ")\n"
+            "Digest::SHA1.hexdigest(\n"
+            "  password\n"
+            ")\n"
+            "# Digest::MD5.hexdigest(password)\n"
+            "Digest::MD5.hexdigest(password) # Digest::SHA1.hexdigest(password)\n"
+            "=begin\n"
+            "Digest::SHA1.hexdigest(password)\n"
+            "=end\n"
+            "message = \"# still a string\"; Digest::SHA1.hexdigest(password)\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line) for f in findings}
+            self.assertEqual(by_key, {
+                ("CRY001", 1), ("CRY002", 4),
+                ("CRY001", 8), ("CRY002", 12),
+            })
         finally:
             os.unlink(path)
 
