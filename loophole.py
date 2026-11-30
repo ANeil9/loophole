@@ -53,7 +53,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 CACHE_VERSION = 4
 
 # Home of the rule docs: the README rules table carries one named anchor
