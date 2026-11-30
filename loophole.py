@@ -47,6 +47,7 @@ import hashlib
 import html
 import json
 import math
+import multiprocessing
 import os
 import re
 import sys
@@ -6225,8 +6226,54 @@ def _dedupe_findings(findings):
     return deduped
 
 
+def _scan_file_job(job):
+    """Scan one file in a worker process (issue #28).
+
+    job is (path, config, max_size_kb). Returns ([finding dicts],
+    [(rule_id, path), ...]): dicts, not Finding objects, so nothing
+    unpicklable crosses the process boundary, and the rule errors the
+    worker recorded — its own _rule_errors is invisible to the parent,
+    so the delta is returned explicitly. Findings round-trip through
+    to_dict()/_finding_from_dict() exactly like cache entries, so the
+    parent rebuilds identical objects (including per-finding CWE
+    overrides). The worker's _rule_errors is trimmed back after each
+    job so a reused worker does not accumulate entries.
+    """
+    path, config, max_size_kb = job
+    before = len(_rule_errors)
+    try:
+        findings = scan_file(path, config, max_size_kb)
+    finally:
+        errors = _rule_errors[before:]
+        del _rule_errors[before:]
+    return [f.to_dict() for f in findings], errors
+
+
+def _scan_files_parallel(todo, jobs, max_size_kb):
+    """Scan todo [(path, config, eff, key), ...] in a process pool.
+
+    Returns [(finding dicts, rule errors), ...] in todo order, so the
+    caller's findings list — and the dedupe that follows — see the
+    files in exactly the order a sequential scan would. Returns None
+    when no pool could be started (a platform without fork, a
+    restricted sandbox), in which case the caller scans sequentially
+    and the results are still identical.
+    """
+    workers = max(1, min(jobs, len(todo)))
+    try:
+        ctx = multiprocessing.get_context("fork")
+        with ctx.Pool(processes=workers) as pool:
+            return pool.map(
+                _scan_file_job,
+                [(p, c, max_size_kb) for p, c, _e, _k in todo])
+    except Exception as exc:
+        print(f"loophole: --jobs {jobs} unavailable ({exc}); "
+              f"scanning sequentially", file=sys.stderr)
+        return None
+
+
 def _scan_roots(plan, excludes, cache_path=None, stats=None,
-                max_size_kb=None):
+                max_size_kb=None, jobs=1):
     """Scan several roots; returns (findings, ignored_count).
 
     plan is a list of (root, config, ignore_patterns) — one entry per
@@ -6265,6 +6312,15 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
     given, gains stats["cached"] and stats["scanned"] (totals across
     roots) and stats["ignored"] sums the ignored-file tallies of all
     roots.
+
+    With jobs > 1 (issue #28), files needing a fresh scan are handed
+    to a process pool instead of being scanned in the loop; cache
+    restores, skip checks and the cross-root reuse above still happen
+    in the main process, and pool results are collected in file
+    order, so the findings list the dedupe and final sort see is
+    exactly the one a sequential scan produces. jobs of 0 means one
+    worker per CPU; report/baseline/JSON assembly stays in the main
+    process either way.
     """
     findings = []
     if stats is None:
@@ -6294,6 +6350,7 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
     seen_cfg = {}
     cached = 0
     scanned = 0
+    todo = []  # (path, config, eff, key) needing a fresh scan, in order
     for root, config, ignore_patterns in plan:
         eff = _config_fingerprint(config)
         root_excludes = list(excludes or [])
@@ -6328,13 +6385,35 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
                     kept[path] = entry
                     cached += 1
                     continue
+            todo.append((path, config, eff, key))
+        for resolved in root_seen:
+            seen_cfg.setdefault(resolved, set()).add(eff)
+    if jobs is None:
+        jobs = 1
+    if jobs == 0:
+        jobs = os.cpu_count() or 1
+    parallel = None
+    if jobs > 1 and len(todo) > 1:
+        parallel = _scan_files_parallel(todo, jobs, max_size_kb)
+    if parallel is None:
+        for path, config, eff, key in todo:
             fresh = scan_file(path, config, max_size_kb)
             findings.extend(fresh)
             if cache_path and key is not None:
                 kept[path] = {"key": key, "cfg": eff,
                               "findings": [f.to_dict() for f in fresh]}
-        for resolved in root_seen:
-            seen_cfg.setdefault(resolved, set()).add(eff)
+    else:
+        # Results arrive in todo order, so findings, _rule_errors and
+        # cache entries are assembled exactly as the sequential loop
+        # above would have done.
+        for (path, _config, eff, key), (dicts, errors) in zip(
+                todo, parallel):
+            _rule_errors.extend(errors)
+            fresh = [f for f in (_finding_from_dict(d) for d in dicts)
+                     if f is not None]
+            findings.extend(fresh)
+            if cache_path and key is not None:
+                kept[path] = {"key": key, "cfg": eff, "findings": dicts}
     if cache_path:
         save_cache(cache_path, kept, config_hash)
     stats["cached"] = cached
@@ -6345,7 +6424,7 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
 
 
 def scan_path(root, excludes, config=None, ignore_patterns=None,
-              cache_path=None, stats=None, max_size_kb=None):
+              cache_path=None, stats=None, max_size_kb=None, jobs=1):
     """Scan root; returns (findings, ignored_count). --exclude and
     config 'exclude' combine with .loopholeignore patterns.
 
@@ -6362,9 +6441,13 @@ def scan_path(root, excludes, config=None, ignore_patterns=None,
     this returns — behave exactly as for fresh findings. stats, when
     given, gains stats["cached"], the number of files served from the
     cache. Without --cache, behaviour is unchanged.
+
+    jobs > 1 scans files with a process pool (issue #28); 0 means one
+    worker per CPU. Results are identical at any job count.
     """
     return _scan_roots([(root, config, ignore_patterns)], excludes,
-                       cache_path, stats, max_size_kb=max_size_kb)
+                       cache_path, stats, max_size_kb=max_size_kb,
+                       jobs=jobs)
 
 
 # ---------------------------------------------------------------------------
@@ -7023,6 +7106,11 @@ def build_parser():
     s.add_argument("--cache", metavar="FILE",
                    help="opt-in incremental cache file: repeat scans "
                         "reuse findings for unchanged files (see README)")
+    s.add_argument("--jobs", type=int, default=1, metavar="N",
+                   help="scan files with N parallel workers (default: "
+                        "1, sequential); 0 means one worker per CPU. "
+                        "Findings, order, summary counts and exit code "
+                        "are identical at any job count (see README)")
     s.add_argument("--rules", action="store_true",
                    help="list all rule IDs and exit")
     s.add_argument("--explain", metavar="RULEID",
@@ -7087,6 +7175,12 @@ def main(argv=None):
         print("loophole: --max-size must be >= 0", file=sys.stderr)
         return 2
 
+    if args.jobs < 0:
+        # A negative worker count has no meaning; 0 already means
+        # "one worker per CPU" (issue #28).
+        print("loophole: --jobs must be >= 0", file=sys.stderr)
+        return 2
+
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
 
@@ -7098,7 +7192,8 @@ def main(argv=None):
     stats = {}
     findings, ignored = _scan_roots(plan, excludes,
                                     cache_path=args.cache, stats=stats,
-                                    max_size_kb=args.max_size)
+                                    max_size_kb=args.max_size,
+                                    jobs=args.jobs)
     cached = stats.get("cached", 0)
     skipped = stats.get("skipped", 0)
 
