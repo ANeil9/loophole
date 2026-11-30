@@ -82,6 +82,18 @@ All notable changes to Loophole are documented here.
   default; `0` disables the size limit) before scanning (fixes #49,
   PR #114).
 
+- **Parallel scanning (`--jobs N`, fixes #28)** — scan files with a
+  process pool instead of one at a time: `--jobs 4` uses four
+  workers, `--jobs 0` means one worker per CPU, and the default
+  `--jobs 1` keeps the current sequential behaviour. Results are
+  identical at any job count — same findings, same order, same
+  summary counts, same exit code — because each file's taint
+  analysis is file-local and pool results are collected in file
+  order; report, baseline and JSON assembly stay in the main process,
+  and `--cache` keeps working (lookups stay in the main process,
+  only fresh scans go to the pool). When no pool can be started the
+  scan falls back to sequential with a warning instead of failing.
+
 ### Taint & coverage
 
 - **EVAL002 (JavaScript)** — also flags string or dynamically
