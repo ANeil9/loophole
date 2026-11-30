@@ -284,6 +284,17 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 
 ## Rules (71)
 
+The catalogue is also available as JSON — the same fields
+`scan --explain` shows — so docs and tooling need not maintain the
+list by hand:
+
+```console
+python3 loophole.py scan --rules --json rules.json
+```
+
+That writes one object per rule with `id`, `languages`, `severity`,
+`title` and `help_uri`.
+
 | ID | Severity | What it catches |
 |----|----------|-----------------|
 | <a name="rule-sec001"></a>SEC001 | high | Hardcoded API key / token / secret (pattern + length) |
