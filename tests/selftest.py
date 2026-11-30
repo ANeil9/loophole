@@ -2936,6 +2936,27 @@ class TestMultipleScanPaths(unittest.TestCase):
                                 for f in data_b["findings"]),
                             "root b must not inherit root a's config")
 
+    def test_overlapping_roots_different_spelling_and_config(self):
+        """A file reached through two overlapping roots with different
+        configs (so it is scanned twice) and different path spellings
+        must still be reported once (issue #197)."""
+        with tempfile.TemporaryDirectory() as base:
+            a = os.path.join(base, "proj")
+            sub = os.path.join(a, "sub")
+            os.makedirs(sub)
+            with open(os.path.join(sub, "vuln.py"), "w") as fh:
+                fh.write(self.VULN_A)
+            with open(os.path.join(a, ".loophole.json"), "w") as fh:
+                json.dump({"severity": {"SEC001": "medium"}}, fh)
+            with open(os.path.join(sub, ".loophole.json"), "w") as fh:
+                json.dump({}, fh)
+            spelled = os.path.join(a, ".", "sub")
+            _code, data = scan_many([a, spelled])
+            self.assertEqual(
+                len(data["findings"]), 1,
+                "duplicate finding reported for overlapping roots "
+                "with different spellings")
+
     def test_missing_second_path_exits_2_and_names_it(self):
         with tempfile.TemporaryDirectory() as base:
             a, _b = self._tree(base)
