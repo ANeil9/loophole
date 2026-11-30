@@ -134,6 +134,25 @@ All notable changes to Loophole are documented here.
 
 ### Bug fixes
 
+- **Go and PHP taint tracking no longer loses sources after a `//`
+  inside a string (fixes #151)** — comment stripping used
+  `line.split("//")[0]`, which also cuts a `//` inside a literal, so
+  everything after `"http://"` on an assignment line was discarded,
+  the taint source with it. `u := "http://" + r.URL.Query().Get("host")`
+  flowing into `exec.Command` was missed entirely, and the PHP
+  equivalent was downgraded from "user-controlled input" to the weaker
+  "dynamic data". `_strip_line_comment()` walks the line and cuts only
+  at a marker outside a string, and `_code_line()` (Go) and
+  `_php_tainted_asof()` (`//` and `#`) now use it, as does the
+  `rule_EVAL003` PHP fallback, so `parse_str()` on a variable built
+  from `"http://" . $_SERVER['QUERY_STRING']` is flagged again. A
+  source named only in a real trailing comment still taints nothing:
+  a Go raw string takes no escapes, so a trailing backslash does not
+  swallow its closing backtick, and a quote inside a `/* */` block
+  comment does not flip the state. `CACHE_VERSION` is bumped so a
+  cache written before this fix is rescanned rather than replaying
+  the findings it missed.
+
 - **Unwritable report and baseline paths are reported, not raised
   (fixes #203)** — every one of `--json`, `--sarif`, `--html`,
   `--junit`, `--gitlab` and `--write-baseline` opened its output with

@@ -1122,6 +1122,7 @@ class TestFixtures(unittest.TestCase):
                     _code, data = scan_json(target)
                     self.assertEqual(data["findings"], [],
                                      f"{name} should not be scanned")
+
     def _custom_rule_dir(self, tmp):
         """A scan root holding one custom rule and a benign file."""
         rule = {"id": "ACME001", "severity": "high",
@@ -1186,6 +1187,98 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("PATH001", proc.stdout)
             self.assertNotIn("(custom)", proc.stdout)
+
+    def test_comment_strip_keeps_markers_inside_strings(self):
+        """Issue #151: Go and PHP comment stripping split on the marker
+        alone, so a `//` inside a literal cut the line and hid the taint
+        source after it. The flow must be found as if the literal were
+        not there."""
+        go_src = (
+            "package main\n\n"
+            "func handle(r Request) {\n"
+            '\tu := "http://" + r.URL.Query().Get("host")\n'
+            '\tcmd := exec.Command("sh", "-c", "curl "+u)\n'
+            "\t_ = cmd\n}\n"
+        )
+        php_src = (
+            "<?php\n"
+            "$u = \"http://\" . $_GET['host'];\n"
+            "echo unserialize($u);\n"
+        )
+        for name, body, rule, severity in [
+            ("a.go", go_src, "CMD003", "critical"),
+            ("a.php", php_src, "DESER001", "high"),
+        ]:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(tmp)
+                    hits = [f for f in data["findings"]
+                            if f["rule_id"] == rule]
+                    self.assertTrue(hits, name + ": " + rule + " missing")
+                    self.assertEqual(hits[0]["severity"], severity)
+                    if name.endswith(".go"):
+                        self.assertIn('r.URL.Query().Get("host")',
+                                      hits[0]["taint_flow"])
+                        self.assertIn("-> u -> exec.Command",
+                                      hits[0]["taint_flow"])
+
+    def test_real_comments_are_still_stripped(self):
+        """Issue #151: making the strip string-aware must not stop it
+        stripping. A source named only in a trailing comment still
+        taints nothing."""
+        go_src = (
+            "package main\n\n"
+            "func handle(r Request) {\n"
+            '\tu := "safe" // r.URL.Query().Get("host")\n'
+            '\tcmd := exec.Command("sh", "-c", "curl "+u)\n'
+            "\t_ = cmd\n}\n"
+        )
+        php_src = (
+            "<?php\n"
+            "$u = \"safe\"; # $_GET['host']\n"
+            "echo unserialize($u);\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "c.go"), "w") as fh:
+                fh.write(go_src)
+            _code, data = scan_json(tmp)
+            self.assertEqual(
+                [f for f in data["findings"] if f["rule_id"] == "CMD003"], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "d.php"), "w") as fh:
+                fh.write(php_src)
+            _code, data = scan_json(tmp)
+            # The weaker "dynamic data" variant still fires; what must not
+            # appear is the user-controlled one.
+            titles = [f["title"] for f in data["findings"]]
+            self.assertNotIn("unserialize() on user-controlled input", titles)
+
+    def test_comment_strip_edges_do_not_keep_real_comments(self):
+        """Issue #151 review: a Go raw string takes no escapes, so a
+        trailing backslash must not swallow its closing backtick, and a
+        quote inside a block comment is punctuation. Getting either
+        wrong keeps a real trailing comment, which would taint an
+        assignment from the comment's own text."""
+        import loophole
+        cases = [
+            ("raw", 'x := `foo\\` // r.URL.Query().Get("h")'),
+            ("block", 'x := 1 /* don\'t */ // r.URL.Query().Get("h")'),
+            ("rune", "c := 'a' // r.URL.Query().Get(\"h\")"),
+        ]
+        for name, line in cases:
+            with self.subTest(name=name):
+                code = loophole._code_line(line, "go")
+                self.assertNotIn("r.URL.Query()", code,
+                                 name + ": real comment was kept")
+
+    def test_marker_inside_a_literal_is_not_a_comment(self):
+        """Issue #151: the whole point — a `//` inside the string must
+        leave the line intact."""
+        import loophole
+        line = 'u := "http://" + r.URL.Query().Get("h")'
+        self.assertEqual(loophole._code_line(line, "go"), line)
 
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
