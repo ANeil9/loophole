@@ -584,6 +584,30 @@ python3 loophole.py scan ./src --cache .loophole-cache.json
   mode; a corrupt or unreadable cache file is ignored and the scan
   falls back to a full scan of the affected files.
 
+## Parallel scanning (`--jobs`)
+
+Scanning is single-threaded by default, which dominates CI time on
+multi-thousand-file repos. Spread the work over a process pool:
+
+```bash
+python3 loophole.py scan ./src --jobs 4
+python3 loophole.py scan ./src --jobs 0   # one worker per CPU
+```
+
+- `--jobs 1` (the default) is the current sequential behaviour;
+  `--jobs 0` means one worker per CPU.
+- Results are identical at any job count: the same findings, in the
+  same order, with the same summary counts and the same exit code.
+  Each file's taint analysis is file-local by design, and the pool
+  returns results in file order, so report, baseline and JSON/SARIF
+  assembly — which stay in the main process — see exactly what a
+  sequential scan produces. `--cache` works the same way: cache
+  lookups stay in the main process and only fresh scans go to the
+  pool.
+- If no worker pool can be started (a platform without `fork`, a
+  restricted sandbox), the scan falls back to sequential with a
+  warning on stderr instead of failing.
+
 ## HTML report
 
 ```bash
