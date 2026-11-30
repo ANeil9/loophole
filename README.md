@@ -303,7 +303,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-sec004"></a>SEC004 | high | AWS access key ID (`AKIA…`) |
 | <a name="rule-sec005"></a>SEC005 | medium | High-entropy secret-like string (Shannon entropy) |
 | <a name="rule-sqli001"></a>SQLI001 | high | SQL string building — JS/TS (`"…"+`, template literals) |
-| <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`) |
+| <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`); also Django `.raw()`/`.extra()` and SQLAlchemy `text()` |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
 | <a name="rule-sqli004"></a>SQLI004 | high | SQL string building — PHP (`.` concat) |
 | <a name="rule-sqli005"></a>SQLI005 | high | SQL string building — Ruby (`where`/`find_by_sql` with `#{…}` interpolation) |

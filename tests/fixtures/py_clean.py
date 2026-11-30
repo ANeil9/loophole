@@ -171,3 +171,25 @@ def tpl_safe(request):
 
 
 env_safe = Environment(autoescape=True)  # XSS006-safe: escaping on
+
+
+# --- Issue #89: parameterised Django .raw()/.extra() and SQLAlchemy text() stay clean ---
+from sqlalchemy import text
+
+
+def django_raw_safe(request):
+    uid = request.GET["id"]
+    users = User.objects.raw("SELECT * FROM users WHERE id = %s", [uid])  # SQLI002-safe
+    return users
+
+
+def django_extra_safe(request):
+    uid = request.GET["id"]
+    users = User.objects.extra(where=["id = %s"], params=[uid])  # SQLI002-safe
+    return users
+
+
+def sqlalchemy_text_safe(request):
+    uid = request.GET["id"]
+    q = text("SELECT * FROM users WHERE id = :id").bindparams(id=uid)  # SQLI002-safe
+    return q
