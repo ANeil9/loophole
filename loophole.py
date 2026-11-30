@@ -734,18 +734,37 @@ def _strip_line_comment(line, markers):
     threw away the rest of
     ``u := "http://" + r.URL.Query().Get("host")`` — the taint source
     included — so the flow was invisible (issue #151).
+
+    A ``/* */`` block comment is skipped rather than scanned, so a
+    quote inside one (``/* don't */``) cannot flip the state and keep a
+    real trailing comment alive, which would taint an assignment from
+    the comment's own text.
     """
     in_str = None
+    in_block = False
     i, n = 0, len(line)
     while i < n:
         ch = line[i]
+        if in_block:
+            if line.startswith("*/", i):
+                in_block = False
+                i += 2
+                continue
+            i += 1
+            continue
         if in_str:
-            if ch == "\\":
+            # A backtick string is raw in Go: no escapes, so a trailing
+            # backslash does not swallow the closing delimiter.
+            if ch == "\\" and in_str != "`":
                 i += 2
                 continue
             if ch == in_str:
                 in_str = None
             i += 1
+            continue
+        if line.startswith("/*", i):
+            in_block = True
+            i += 2
             continue
         if ch in "\"'`":
             in_str = ch
@@ -2926,7 +2945,7 @@ def rule_EVAL003(ctx):
                     elif re.fullmatch(r"\$[A-Za-z_]\w*", first):
                         # Variable holding the query string, assigned above.
                         for prev in ctx.lines[:i - 1]:
-                            code = prev.split("//")[0]
+                            code = _strip_line_comment(prev, ("//", "#"))
                             m = re.search(
                                 r"(\$[A-Za-z_]\w*)\s*=\s*(.+)", code)
                             if m and m.group(1) == first \

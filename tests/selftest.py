@@ -1179,6 +1179,11 @@ class TestFixtures(unittest.TestCase):
                             if f["rule_id"] == rule]
                     self.assertTrue(hits, name + ": " + rule + " missing")
                     self.assertEqual(hits[0]["severity"], severity)
+                    if name.endswith(".go"):
+                        self.assertIn('r.URL.Query().Get("host")',
+                                      hits[0]["taint_flow"])
+                        self.assertIn("-> u -> exec.Command",
+                                      hits[0]["taint_flow"])
 
     def test_real_comments_are_still_stripped(self):
         """Issue #151: making the strip string-aware must not stop it
@@ -1210,6 +1215,31 @@ class TestFixtures(unittest.TestCase):
             # appear is the user-controlled one.
             titles = [f["title"] for f in data["findings"]]
             self.assertNotIn("unserialize() on user-controlled input", titles)
+
+    def test_comment_strip_edges_do_not_keep_real_comments(self):
+        """Issue #151 review: a Go raw string takes no escapes, so a
+        trailing backslash must not swallow its closing backtick, and a
+        quote inside a block comment is punctuation. Getting either
+        wrong keeps a real trailing comment, which would taint an
+        assignment from the comment's own text."""
+        import loophole
+        cases = [
+            ("raw", 'x := `foo\\` // r.URL.Query().Get("h")'),
+            ("block", 'x := 1 /* don\'t */ // r.URL.Query().Get("h")'),
+            ("rune", "c := 'a' // r.URL.Query().Get(\"h\")"),
+        ]
+        for name, line in cases:
+            with self.subTest(name=name):
+                code = loophole._code_line(line, "go")
+                self.assertNotIn("r.URL.Query()", code,
+                                 name + ": real comment was kept")
+
+    def test_marker_inside_a_literal_is_not_a_comment(self):
+        """Issue #151: the whole point — a `//` inside the string must
+        leave the line intact."""
+        import loophole
+        line = 'u := "http://" + r.URL.Query().Get("h")'
+        self.assertEqual(loophole._code_line(line, "go"), line)
 
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
