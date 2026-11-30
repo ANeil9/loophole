@@ -5448,15 +5448,32 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
     glob are skipped. Patterns from .loopholeignore are applied the
     same way — ignored directories are pruned and their scannable
     files counted in stats["ignored"], ignored files are skipped and
-    counted too. An ignored directory that may contain a negated
+    counted too. A file passed directly on the command line follows
+    the same policy (issue #155): it is skipped — and counted — when
+    it matches .loopholeignore or an exclude glob, instead of
+    bypassing them. An ignored directory that may contain a negated
     ('!pattern') descendant is still walked, so the negated files can
     be re-included while the rest stay ignored.
     """
     excluded = set(DEFAULT_EXCLUDES) | set(excludes or [])
     ignore_patterns = ignore_patterns or []
     if os.path.isfile(root):
+        # An explicitly passed file follows the same ignore/exclude
+        # policy as a directory walk (issue #155): the ignore file is
+        # read from the file's own directory (see
+        # load_ignore_patterns), so the pattern is matched against the
+        # file's name relative to that directory.
         if detect_lang(root):
-            yield root
+            base = os.path.dirname(os.path.abspath(root))
+            rel = os.path.relpath(root, base)
+            if not any(fnmatch.fnmatch(rel, pat)
+                       or fnmatch.fnmatch(os.path.basename(root), pat)
+                       for pat in (excludes or [])):
+                if not (ignore_patterns
+                        and ignore_match(rel, ignore_patterns)):
+                    yield root
+                elif stats is not None:
+                    stats["ignored"] += 1
         return
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, root)
@@ -6418,9 +6435,18 @@ def main(argv=None):
     skipped = stats.get("skipped", 0)
 
     if stats.get("scanned", 0) == 0:
-        print(f"loophole: warning: scanned 0 files under "
-              f"{', '.join(args.paths)} "
-              f"(nothing scannable found)", file=sys.stderr)
+        # A scan whose only scannable files were ignored or excluded
+        # is not "nothing scannable found" (issue #155): say so, so
+        # the warning does not contradict the skipped-file count.
+        if ignored or skipped:
+            print(f"loophole: warning: scanned 0 files under "
+                  f"{', '.join(args.paths)} "
+                  f"(all scannable files were ignored/excluded)",
+                  file=sys.stderr)
+        else:
+            print(f"loophole: warning: scanned 0 files under "
+                  f"{', '.join(args.paths)} "
+                  f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
         try:
