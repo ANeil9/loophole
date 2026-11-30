@@ -770,13 +770,17 @@ def _copy_assign(code, lang):
     return None
 
 
-def find_tainted_vars(lines, lang):
+def find_tainted_vars(lines, lang, returners=None, seeds=None):
     """Return {var_name: source_description} for tainted variables.
 
     Source assignments are found first; plain copies of tainted variables
-    (u = src; w = u) are then propagated to a fixpoint.
+    (u = src; w = u) are then propagated to a fixpoint. `returners` maps
+    helper names whose return value is tainted to a source description, so
+    `x = helper()` is a source; `seeds` pre-taints helper parameters (see
+    _interproc_facts).
     """
-    tainted = {}
+    returners = returners or {}
+    tainted = dict(seeds or {})
     for line in lines:
         code = _code_line(line, lang)
         stmts = _rb_statements(code) if lang == "rb" else [code]
@@ -786,20 +790,24 @@ def find_tainted_vars(lines, lang):
                 if not m:
                     continue
                 lhs, rhs = m.group(1), m.group(2)
-                if not _source_hit(rhs, lang):
-                    continue
+                if _source_hit(rhs, lang):
+                    desc = rhs.strip()[:60]
+                else:
+                    desc = _returner_desc(rhs, returners)
+                    if desc is None:
+                        continue
                 # destructuring: mark each name
                 if lang == "js" and "{" in pat:
                     for name in lhs.split(","):
                         name = name.strip().split(":")[0].split("=")[0].strip()
                         if re.match(r"^[A-Za-z_$][\w$]*$", name):
-                            tainted[name] = rhs.strip()[:60]
+                            tainted[name] = desc
                 else:
                     # avoid `==`, `!=`, `<=`, `>=` false matches
                     before = stmt[m.start():]
                     if re.match(r"[@$]{0,2}[A-Za-z_$\w]*\s*[=!<>]=\s*", before):
                         continue
-                    tainted[lhs] = rhs.strip()[:60]
+                    tainted[lhs] = desc
                 break
     changed = True
     while changed:
@@ -813,6 +821,161 @@ def find_tainted_vars(lines, lang):
     return tainted
 
 
+# Inter-procedural taint (issue #223), within one file: py / js / go only.
+_FUNC_DECL = {
+    "py": re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\("),
+    "js": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*"
+                     r"([A-Za-z_$][\w$]*)\s*\("),
+    "go": re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\("),
+}
+_FUNC_HEAD = {
+    "py": r"\bdef\s+",
+    "js": r"\bfunction\s*\*?\s*",
+    "go": r"\bfunc\s+(?:\([^)]*\)\s*)?",
+}
+_PARAM_NAME = {
+    "py": r"\s*\*{0,2}([A-Za-z_]\w*)",
+    "js": r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)",
+    "go": r"\s*([A-Za-z_]\w*)",
+}
+_STR_LIT = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+
+
+def _function_spans(lines, lang):
+    """[(name, start, end, param_names)] for each function declared here.
+
+    start/end are 0-based inclusive line indexes of the whole declaration.
+    Python bodies end by indentation; js/go bodies by brace matching.
+    A parameter that is destructured or unnamed is None.
+    """
+    spans = []
+    for i, line in enumerate(lines):
+        m = _FUNC_DECL[lang].match(_code_line(line, lang))
+        if not m:
+            continue
+        name = m.group(1)
+        args = call_args(line, _FUNC_HEAD[lang] + re.escape(name))
+        params = []
+        if args and args.strip():
+            for part in _split_top_level_args(args):
+                pm = re.match(_PARAM_NAME[lang], part)
+                params.append(pm.group(1) if pm else None)
+        if lang == "py":
+            end = i
+            for j in range(i + 1, len(lines)):
+                if not lines[j].strip():
+                    continue
+                if _indent(lines[j]) <= _indent(line):
+                    break
+                end = j
+        else:
+            end = _brace_end(lines, i, lang)
+        spans.append((name, i, end, params))
+    return spans
+
+
+def _brace_end(lines, idx, lang):
+    """0-based index of the line closing the first `{` at or after idx."""
+    depth, opened = 0, False
+    for j in range(idx, len(lines)):
+        code = _STR_LIT.sub('""', _code_line(lines[j], lang))
+        for ch in code:
+            if ch == "{":
+                depth += 1
+                opened = True
+            elif ch == "}":
+                depth -= 1
+                if opened and depth == 0:
+                    return j
+    return len(lines) - 1
+
+
+def _call_sites(lines, lang, name):
+    """Argument lists (top-level split) of each plain call `name(...)`.
+
+    Declarations are skipped; `obj.name(...)` is not a call of a
+    file-level helper and is ignored.
+    """
+    pat = r"(?<![\w.$])" + re.escape(name)
+    sites = []
+    for i, line in enumerate(lines):
+        code = _code_line(line, lang)
+        if _FUNC_DECL[lang].match(code) or not re.search(pat + r"\s*\(", code):
+            continue
+        for args in _iter_call_args(lines, i + 1, pat):
+            sites.append(_split_top_level_args(args))
+    return sites
+
+
+def _returner_desc(text, returners):
+    """Source description if text calls a tainted-return helper, else None."""
+    for name, desc in returners.items():
+        if re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
+            return desc
+    return None
+
+
+def _flow_desc(text, tainted, lang, returners):
+    """Source description of a tainted value in text, or None."""
+    var, src = _flow_in(text, tainted, lang)
+    if var:
+        return tainted[var]
+    if src:
+        return src
+    return _returner_desc(text, returners)
+
+
+def _interproc_facts(lines, lang):
+    """(scoped, returners) for helpers defined and called in this file.
+
+    scoped: [(param, start, end, source)] for a parameter that every call
+    site passes tainted data (a tainted variable, a direct source, or a
+    call to a tainted-return helper); the taint holds only inside that
+    function's lines. returners: {func_name: source} for a helper that
+    returns tainted data on some path. Functions with no call sites keep
+    clean parameters, and so does a parameter passed clean on any call,
+    to avoid false positives. Iterated to a fixpoint, bounded.
+    """
+    returners = {}
+    if lang not in _FUNC_DECL:
+        return [], returners
+    funcs = _function_spans(lines, lang)
+    if not funcs:
+        return [], returners
+    seeded = {}  # (function index, param index) -> source
+    for _ in range(len(funcs) + 1):
+        flat = {funcs[fi][3][k]: desc for (fi, k), desc in seeded.items()}
+        tainted = find_tainted_vars(lines, lang, returners, flat)
+        new_rets = dict(returners)
+        for name, start, end, _params in funcs:
+            if name in new_rets:
+                continue
+            for idx in range(start, end + 1):
+                m = re.search(r"\breturn\b(.*)", _code_line(lines[idx], lang))
+                if m:
+                    desc = _flow_desc(m.group(1), tainted, lang, returners)
+                    if desc:
+                        new_rets[name] = desc
+                        break
+        new_seeded = dict(seeded)
+        for fi, (name, _start, _end, params) in enumerate(funcs):
+            sites = _call_sites(lines, lang, name)
+            if not sites:
+                continue
+            for k, pname in enumerate(params):
+                if not pname or (fi, k) in new_seeded:
+                    continue
+                descs = [_flow_desc(args[k], tainted, lang, returners)
+                         if k < len(args) else None for args in sites]
+                if all(descs):
+                    new_seeded[(fi, k)] = descs[0]
+        if new_rets == returners and new_seeded == seeded:
+            break
+        returners, seeded = new_rets, new_seeded
+    scoped = [(funcs[fi][3][k], funcs[fi][1], funcs[fi][2], desc)
+              for (fi, k), desc in seeded.items()]
+    return scoped, returners
+
 LOOP_HEAD_RE = re.compile(r"^\s*(for|while|foreach)\b")
 
 
@@ -820,7 +983,8 @@ def _indent(line):
     return len(line) - len(line.lstrip())
 
 
-def _taint_step(tainted, origin, line, lang, clear=True, indent=None):
+def _taint_step(tainted, origin, line, lang, clear=True, indent=None,
+                returners=None):
     """Apply one source line to a running taint map, in place.
 
     A source assignment taints its target and records the line's indent in
@@ -841,10 +1005,11 @@ def _taint_step(tainted, origin, line, lang, clear=True, indent=None):
         if len(stmts) > 1:
             ind = indent if indent is not None else _indent(line)
             for stmt in stmts:
-                _taint_step(tainted, origin, stmt, lang, clear, indent=ind)
+                _taint_step(tainted, origin, stmt, lang, clear, indent=ind,
+                            returners=returners)
             return
     ind = indent if indent is not None else _indent(line)
-    single = find_tainted_vars([line], lang)
+    single = find_tainted_vars([line], lang, returners)
     if single:
         tainted.update(single)
         for name in single:
@@ -1112,11 +1277,15 @@ class Ctx:
         self.path = path
         self.lang = lang
         self.lines = lines
-        self.tainted = find_tainted_vars(lines, lang)
+        scoped, returners = _interproc_facts(lines, lang)
+        self.returners = returners
+        self.scoped = scoped
+        self.tainted = find_tainted_vars(lines, lang, returners)
         self.formatted = find_formatted_vars(lines, lang)
         self._asof_line = 0      # lines replayed into _asof_state so far
         self._asof_state = {}
         self._asof_origin = {}
+        self._seed_saved = {}    # scoped-seed index -> prior taint (or None)
 
     def formatted_asof(self, lineno):
         """Formatted (interpolated-string) vars as of a sink line.
@@ -1150,6 +1319,27 @@ class Ctx:
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint)
 
+    def _scope_seeds(self, idx):
+        """Enter/leave helper-parameter taint (issue #223) at line idx.
+
+        A parameter seed is tainted from its function's first line and
+        restored to its prior value once replay passes the function's last
+        line, so it never leaks into other functions that reuse the name.
+        The prior value is saved on entry, so a same-named top-level taint
+        survives the function body.
+        """
+        for k, (name, _start, end, _desc) in enumerate(self.scoped):
+            if k in self._seed_saved and end < idx:
+                prior = self._seed_saved.pop(k)
+                if prior is None:
+                    self._asof_state.pop(name, None)
+                else:
+                    self._asof_state[name] = prior
+        for k, (name, start, _end, desc) in enumerate(self.scoped):
+            if start == idx and k not in self._seed_saved:
+                self._seed_saved[k] = self._asof_state.get(name)
+                self._asof_state[name] = desc
+
     def taint_asof(self, lineno):
         """Tainted variables as of a sink line (1-based, inclusive).
 
@@ -1163,16 +1353,21 @@ class Ctx:
             self._asof_line = 0
             self._asof_state = {}
             self._asof_origin = {}
+            self._seed_saved = {}
         while self._asof_line < lineno:
+            j = self._asof_line
+            self._scope_seeds(j)
             _taint_step(self._asof_state, self._asof_origin,
-                        self.lines[self._asof_line], self.lang)
+                        self.lines[j], self.lang, returners=self.returners)
             self._asof_line += 1
-        result = dict(self._asof_state)
         idx = lineno - 1
+        self._scope_seeds(idx)
+        result = dict(self._asof_state)
         for j in _enclosing_loops(self.lines, idx):
             tail, tail_origin = {}, {}
             for line in self.lines[idx + 1:_loop_end(self.lines, j) + 1]:
-                _taint_step(tail, tail_origin, line, self.lang)
+                _taint_step(tail, tail_origin, line, self.lang,
+                            returners=self.returners)
             result.update(tail)
         return result
 
@@ -1783,7 +1978,8 @@ def rule_CMD002(ctx):
             if "subprocess" in func and not re.search(
                     r"shell\s*=\s*True", args):
                 continue  # list-form subprocess without shell: safe
-            dyn, taint_var = _cmd_dynamic(args, ctx.taint_asof(i))
+            asof = ctx.taint_asof(i)
+            dyn, taint_var = _cmd_dynamic(args, asof)
             if dyn:
                 out.append(ctx.hit(
                     "CMD002", "critical",
@@ -1791,7 +1987,7 @@ def rule_CMD002(ctx):
                     CMD_WHY,
                     "Use subprocess.run([...]) with an argument list and "
                     "shell=False (the default).",
-                    taint=(f"{ctx.tainted[taint_var]} -> {func.split('.')[-1]}"
+                    taint=(f"{ctx.tainted[taint_var] if taint_var in ctx.tainted else asof[taint_var]} -> {func.split('.')[-1]}"
                            if taint_var else None)))
                 break
     return out
