@@ -1192,6 +1192,15 @@ def _loop_end(lines, j):
     return end
 
 
+# Last prefix computed by _php_tainted_asof: the function is pure in
+# (lines, upto_line), so a later call on the same file replays only the
+# lines since the last call instead of the whole file. The strong
+# reference to lines keeps the identity check exact. Callers only read
+# the returned dict, but a copy is returned so a caller can never
+# corrupt the cached state.
+_php_asof_cache = {"lines": None, "upto": 0, "tainted": {}}
+
+
 def _php_tainted_asof(lines, upto_line):
     """Tainted PHP vars as of a given call line (1-based, inclusive).
 
@@ -1202,9 +1211,15 @@ def _php_tainted_asof(lines, upto_line):
     or sanitize (e.g. path.resolve). Line comments are stripped first
     so a source named only in a comment cannot taint a variable.
     """
-    tainted = {}
+    cache = _php_asof_cache
+    if cache["lines"] is not lines or upto_line < cache["upto"]:
+        tainted = {}
+        start = 0
+    else:
+        tainted = cache["tainted"]
+        start = cache["upto"]
     pat = ASSIGN_PATTERNS["php"][0]
-    for line in lines[:upto_line]:
+    for line in lines[start:upto_line]:
         code = _strip_line_comment(line, ("//", "#"))
         m = re.search(pat, code)
         if not m:
@@ -1224,7 +1239,10 @@ def _php_tainted_asof(lines, upto_line):
             elif lhs in tainted:
                 # reassigned to untainted data: taint no longer flows
                 del tainted[lhs]
-    return tainted
+    cache["lines"] = lines
+    cache["upto"] = upto_line
+    cache["tainted"] = tainted
+    return dict(tainted)
 
 
 def tainted_in_call(arg_text, tainted):
@@ -1409,6 +1427,10 @@ class Ctx:
         self._asof_state = {}
         self._asof_origin = {}
         self._seed_saved = {}    # scoped-seed index -> prior taint (or None)
+        self._fmt_asof_line = 0  # lines replayed into _fmt_asof_state
+        self._fmt_asof_state = set()
+        self._loop_tail_cache = {}  # loop head -> whole-body back-edge taint
+        self._rb_code_lines = None  # comment-stripped lines, built once
 
     def formatted_asof(self, lineno):
         """Formatted (interpolated-string) vars as of a sink line.
@@ -1423,9 +1445,16 @@ class Ctx:
         """
         if self.lang != "rb":
             return set(self.formatted)
-        state = set()
-        for line in self.lines[:lineno]:
-            code = _code_line(line, "rb")
+        # Incremental like taint_asof: replay only the lines since the
+        # last call, restarting when a caller moves backwards. Rules
+        # scan lines in order, so a sink usually adds a few lines.
+        if lineno < self._fmt_asof_line:
+            self._fmt_asof_line = 0
+            self._fmt_asof_state = set()
+        state = self._fmt_asof_state
+        while self._fmt_asof_line < lineno \
+                and self._fmt_asof_line < len(self.lines):
+            code = _code_line(self.lines[self._fmt_asof_line], "rb")
             for stmt in _rb_statements(code):
                 m = re.search(
                     r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=)\s*(.+)", stmt)
@@ -1436,7 +1465,8 @@ class Ctx:
                     state.add(var)
                 elif op == "=":
                     state.discard(var)
-        return state
+            self._fmt_asof_line += 1
+        return set(state)
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
             cwe=None):
@@ -1489,10 +1519,20 @@ class Ctx:
         self._scope_seeds(idx)
         result = dict(self._asof_state)
         for j in _enclosing_loops(self.lines, idx):
-            tail, tail_origin = {}, {}
-            for line in self.lines[idx + 1:_loop_end(self.lines, j) + 1]:
-                _taint_step(tail, tail_origin, line, self.lang,
-                            returners=self.returners)
+            # The back-edge taint of a loop is the taint its whole body
+            # leaves behind, so it is the same for every sink in that
+            # loop: compute it once per loop and reuse it. It is a
+            # superset of the old per-sink tail (lines after the sink
+            # only) — a copy chain that starts before the sink and
+            # lands after it also reaches the sink on the next
+            # iteration — so a sink can only gain taint, never lose it.
+            tail = self._loop_tail_cache.get(j)
+            if tail is None:
+                tail, tail_origin = {}, {}
+                for line in self.lines[j + 1:_loop_end(self.lines, j) + 1]:
+                    _taint_step(tail, tail_origin, line, self.lang,
+                                returners=self.returners)
+                self._loop_tail_cache[j] = tail
             result.update(tail)
         return result
 
@@ -1830,7 +1870,14 @@ def _rb_call_args(ctx, start_line, func_pat, code_lines=None):
     no sink do not pay for joining the rest of the file.
     """
     if code_lines is None:
-        code_lines = [_code_line(l, "rb") for l in ctx.lines]
+        # Stripping every line is the expensive part, and callers ask
+        # once per line — rebuild the file only on the first call and
+        # reuse it for the rest of the scan. Callers only read the
+        # list, so sharing it is safe. An explicitly passed code_lines
+        # (e.g. _rb_hash_code output) still wins.
+        if ctx._rb_code_lines is None:
+            ctx._rb_code_lines = [_code_line(l, "rb") for l in ctx.lines]
+        code_lines = ctx._rb_code_lines
     first_line = code_lines[start_line - 1]
     if not re.search(func_pat, first_line):
         return
