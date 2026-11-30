@@ -53,7 +53,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 VERSION = "1.2.2"
-CACHE_VERSION = 2
+CACHE_VERSION = 4
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -76,10 +76,10 @@ class Finding:
     """One detected loophole."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint", "_threshold_severity")
+                 "why", "fix", "taint", "cwe", "_threshold_severity")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
-                 why, fix, taint=None):
+                 why, fix, taint=None, cwe=None):
         self.rule_id = rule_id
         self.severity = severity
         self.title = title
@@ -90,10 +90,19 @@ class Finding:
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
         self._threshold_severity = severity
+        # CWE id: usually the rule's CWE (RULE_CWE), but a rule may
+        # override it per finding when one rule reports distinct
+        # weaknesses (e.g. COOKIE001: CWE-614 Secure vs CWE-1004
+        # HttpOnly; CRY004: CWE-329 CBC IV vs CWE-323 GCM nonce).
+        # Findings rebuilt from a cache entry via _finding_from_dict
+        # pass their stored CWE back in, so the override survives a
+        # cache round-trip.
+        self.cwe = cwe if cwe is not None else rule_cwe(rule_id)
 
     def to_dict(self):
         d = {
             "rule_id": self.rule_id,
+            "cwe": self.cwe,
             "severity": self.severity,
             "title": self.title,
             "path": self.path,
@@ -1379,9 +1388,11 @@ class Ctx:
                     state.discard(var)
         return state
 
-    def hit(self, rule_id, severity, title, lineno, why, fix, taint=None):
+    def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
+            cwe=None):
         return Finding(rule_id, severity, title, self.path, lineno,
-                       snippet_of(self.lines, lineno), why, fix, taint)
+                       snippet_of(self.lines, lineno), why, fix, taint,
+                       cwe=cwe)
 
     def _scope_seeds(self, idx):
         """Enter/leave helper-parameter taint (issue #223) at line idx.
@@ -1448,15 +1459,23 @@ class Ctx:
 
 
 def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
-               exclude=None):
-    """Generic regex-per-line rule. patterns: {lang: [regex, ...]}."""
+               exclude=None, cwe_cb=None):
+    """Generic regex-per-line rule. patterns: {lang: [regex, ...]}.
+
+    cwe_cb, when given, is called as cwe_cb(ctx, lineno, line) for a
+    matched line and may return a per-finding CWE id that overrides
+    the rule's CWE (e.g. CRY004: GCM nonce CWE-323 vs CBC IV
+    CWE-329); returning None keeps the rule default.
+    """
     findings = []
     for i, line in enumerate(ctx.lines, 1):
         for pat in patterns.get(ctx.lang, []):
             if re.search(pat, line):
                 if exclude and exclude(line):
                     continue
-                findings.append(ctx.hit(rule_id, severity, title, i, why, fix))
+                cwe = cwe_cb(ctx, i, line) if cwe_cb else None
+                findings.append(ctx.hit(rule_id, severity, title, i,
+                                        why, fix, cwe=cwe))
                 break  # one finding per line per rule
     return findings
 
@@ -2607,7 +2626,9 @@ def _js_static_string(source, start, end):
 
 
 def _js_hardcoded_cipher_ivs(source):
-    """Yield offsets of static third arguments to createCipheriv calls."""
+    """Yield (offset, algorithm) for static third arguments to
+    createCipheriv calls; algorithm is the call's static first
+    argument, or None when it is not a static string."""
     end = len(source)
     i = 0
     while i < end:
@@ -2643,9 +2664,37 @@ def _js_hardcoded_cipher_ivs(source):
                 arg_start, arg_end = args[2]
                 value = _js_static_string(source, arg_start, arg_end)
                 if value is not None and len(value) >= 8:
-                    yield token_start
+                    algorithm = _js_static_string(source, *args[0])
+                    yield token_start, algorithm
             continue
         i += 1
+
+# Sentinel for _cry004_cwe: no algorithm was supplied, so the call is
+# not a createCipheriv finding and the nearby-lines heuristic applies.
+_CRY004_NO_ALGORITHM = object()
+
+
+def _cry004_cwe(ctx, lineno, line, algorithm=_CRY004_NO_ALGORITHM):
+    """Per-finding CWE for CRY004: a hardcoded IV used with GCM is a
+    reused nonce (CWE-323), not a predictable CBC IV (CWE-329).
+    For a createCipheriv finding, `algorithm` is that call's own
+    first argument, so an adjacent call can never override its mode;
+    CWE-329 for CBC, CWE-323 for GCM, None (keep the rule default
+    CWE-329) when the mode is unknown. Otherwise the mode is read
+    from the matched line and its neighbours, since the cipher name
+    usually sits on a nearby line; None when no mode is visible."""
+    if algorithm is not _CRY004_NO_ALGORITHM:
+        if isinstance(algorithm, str):
+            mode = algorithm.lower()
+            if "gcm" in mode:
+                return "CWE-323"
+            if "cbc" in mode:
+                return "CWE-329"
+        return None
+    window = ctx.lines[max(0, lineno - 3):lineno + 2]
+    if any(re.search(r"(?i)\bgcm\b", ln) for ln in window):
+        return "CWE-323"
+    return None
 
 
 def rule_CRY004(ctx):
@@ -2661,15 +2710,18 @@ def rule_CRY004(ctx):
         "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for "
         "GCM, can destroy confidentiality entirely.",
         "Generate a fresh random IV per encryption (crypto.randomBytes / "
-        "os.urandom / crypto/rand) and store it with the ciphertext.")
+        "os.urandom / crypto/rand) and store it with the ciphertext.",
+        cwe_cb=_cry004_cwe)
     if ctx.lang == "js":
         source = "\n".join(ctx.lines)
-        for offset in _js_hardcoded_cipher_ivs(source):
+        for offset, algorithm in _js_hardcoded_cipher_ivs(source):
             line = source.count("\n", 0, offset) + 1
             findings.append(ctx.hit(
                 "CRY004", "medium", "Hardcoded IV", line,
                 "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for GCM, can destroy confidentiality entirely.",
-                "Generate a fresh random IV per encryption (crypto.randomBytes / os.urandom / crypto/rand) and store it with the ciphertext."))
+                "Generate a fresh random IV per encryption (crypto.randomBytes / os.urandom / crypto/rand) and store it with the ciphertext.",
+                cwe=_cry004_cwe(ctx, line, ctx.lines[line - 1],
+                                algorithm=algorithm)))
     return findings
 
 
@@ -4376,18 +4428,24 @@ def rule_COOKIE001(ctx):
     out = []
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
-        if ctx.lang == "py" and re.search(
+        if ctx.lang == "py":
+            m = re.search(
                 r"\b(SESSION|CSRF)_COOKIE_(HTTPONLY|SECURE)\s*=\s*False",
-                line):
-            out.append(ctx.hit(
-                "COOKIE001", "medium",
-                "Session cookie flag disabled in settings", i,
-                _COOKIE_WHY, _COOKIE_FIX))
-            continue
+                line)
+            if m:
+                # One rule, two weaknesses: a disabled Secure flag is
+                # CWE-614, a disabled HttpOnly flag is CWE-1004.
+                flag_cwe = ("CWE-614" if m.group(2) == "SECURE"
+                            else "CWE-1004")
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Session cookie flag disabled in settings", i,
+                    _COOKIE_WHY, _COOKIE_FIX, cwe=flag_cwe))
+                continue
         if re.search(r"(?i)httponly['\"]?\s*(?::|=>|=)\s*false", line):
             out.append(ctx.hit(
                 "COOKIE001", "medium", "Cookie HttpOnly explicitly off",
-                i, _COOKIE_WHY, _COOKIE_FIX))
+                i, _COOKIE_WHY, _COOKIE_FIX, cwe="CWE-1004"))
             continue
         heuristic = False
         if ctx.lang == "js":
@@ -4402,14 +4460,15 @@ def rule_COOKIE001(ctx):
                 r"(?i)secure['\"]?\s*(?::|=>|=)\s*false", line):
             out.append(ctx.hit(
                 "COOKIE001", "medium", "Cookie Secure explicitly off",
-                i, _COOKIE_WHY, _COOKIE_FIX))
+                i, _COOKIE_WHY, _COOKIE_FIX, cwe="CWE-614"))
             continue
         if heuristic and "httponly" not in low:
             out.append(ctx.hit(
                 "COOKIE001", "medium",
                 "Cookie set without HttpOnly flag", i,
                 _COOKIE_WHY + " (Heuristic: options set on a following "
-                "line are not seen by this check.)", _COOKIE_FIX))
+                "line are not seen by this check.)", _COOKIE_FIX,
+                cwe="CWE-1004"))
     return out
 
 
@@ -5118,6 +5177,180 @@ RULES = [
 
 
 # ---------------------------------------------------------------------------
+# CWE identifiers (Issue #31)
+#
+# Every rule in RULES maps to exactly one CWE id. RULE_CWE is the
+# single source of truth: rule_cwe() is the only lookup, used by
+# Finding (so JSON findings carry it), --rules, --explain, SARIF
+# (taxa + rule metadata), the HTML report and the GitLab identifiers
+# — the id can never drift between outputs. The selftest asserts
+# every registry rule has a non-empty, well-formed CWE-<number> id,
+# so a future rule cannot ship without one.
+# ---------------------------------------------------------------------------
+
+RULE_CWE = {
+    # Secrets / hardcoded credentials (CWE-798); private keys (CWE-321).
+    "SEC001": "CWE-798", "SEC002": "CWE-798", "SEC003": "CWE-321",
+    "SEC004": "CWE-798", "SEC005": "CWE-798",
+    # SQL injection (CWE-89).
+    "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
+    "SQLI004": "CWE-89", "SQLI005": "CWE-89",
+    # Cross-site scripting (CWE-79).
+    "XSS001": "CWE-79", "XSS002": "CWE-79", "XSS003": "CWE-79",
+    "XSS004": "CWE-79", "XSS005": "CWE-79", "XSS006": "CWE-79",
+    # OS command injection (CWE-78).
+    "CMD001": "CWE-78", "CMD002": "CWE-78", "CMD003": "CWE-78",
+    "CMD004": "CWE-78", "CMD005": "CWE-78",
+    # Path traversal / Zip Slip (CWE-22).
+    "PATH001": "CWE-22", "PATH002": "CWE-22", "ZIP001": "CWE-22",
+    # Predictable temporary file (CWE-377; merged into main after the
+    # PR base, so the map covers it to stay complete on rebase).
+    "PATH003": "CWE-377",
+    # Weak randomness (CWE-338).
+    "RAND001": "CWE-338", "RAND002": "CWE-338", "RAND003": "CWE-338",
+    "RAND004": "CWE-338", "RAND005": "CWE-338",
+    # Weak / broken crypto (CWE-327); hardcoded IV (CWE-329);
+    # password hashing (CWE-916).
+    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY003": "CWE-327",
+    "CRY004": "CWE-329", "CRY005": "CWE-327",
+    # Code / eval injection (CWE-95); PHP external variable
+    # modification (CWE-473); template injection (CWE-1336).
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "SSTI001": "CWE-1336",
+    "SSRF001": "CWE-918",
+    "AUTH001": "CWE-306",
+    "CORS001": "CWE-942", "CORS002": "CWE-942",
+    # JWT signature handling (CWE-347).
+    "JWT001": "CWE-347", "JWT002": "CWE-347",
+    # TLS: certificate validation (CWE-295), weak protocol (CWE-327).
+    "TLS001": "CWE-295", "TLS002": "CWE-327", "TLS003": "CWE-295",
+    "TLS004": "CWE-295",
+    "DBG001": "CWE-489",
+    "ERR001": "CWE-209",
+    "PROTO001": "CWE-1321",
+    "DESER001": "CWE-502", "DESER002": "CWE-502", "DESER003": "CWE-502",
+    "NOSQL001": "CWE-943",
+    "XXE001": "CWE-611", "XXE002": "CWE-611",
+    "REDIR001": "CWE-601", "REDIR002": "CWE-601",
+    "CSRF001": "CWE-352",
+    "UPL001": "CWE-434",
+    "REDOS001": "CWE-1333",
+    # RegExp built from user input (CWE-1333; merged into main after
+    # the PR base, so the map covers it to stay complete on rebase).
+    "REDOS002": "CWE-1333",
+    "LOG001": "CWE-532",
+    "LDAP001": "CWE-90",
+    "HDR001": "CWE-693",
+    "COOKIE001": "CWE-614",
+    "CRLF001": "CWE-113",
+    "CMP001": "CWE-208",
+}
+
+# Short names for the CWEs used above (MITRE titles, shortened).
+# Used for the SARIF taxa entries.
+_CWE_NAMES = {
+    "CWE-22": "Improper Limitation of a Pathname to a Restricted "
+              "Directory ('Path Traversal')",
+    "CWE-78": "Improper Neutralization of Special Elements used in an "
+              "OS Command ('OS Command Injection')",
+    "CWE-79": "Improper Neutralization of Input During Web Page "
+              "Generation ('Cross-site Scripting')",
+    "CWE-89": "Improper Neutralization of Special Elements used in an "
+              "SQL Command ('SQL Injection')",
+    "CWE-90": "Improper Neutralization of Special Elements used in an "
+              "LDAP Query ('LDAP Injection')",
+    "CWE-94": "Improper Control of Generation of Code "
+              "('Code Injection')",
+    "CWE-95": "Improper Neutralization of Directives in Dynamically "
+              "Evaluated Code ('Eval Injection')",
+    "CWE-113": "Improper Neutralization of CRLF Sequences in HTTP "
+               "Headers ('HTTP Response Splitting')",
+    "CWE-208": "Observable Timing Discrepancy",
+    "CWE-209": "Generation of Error Message Containing Sensitive "
+               "Information",
+    "CWE-295": "Improper Certificate Validation",
+    "CWE-306": "Missing Authentication for Critical Function",
+    "CWE-321": "Use of Hard-coded Cryptographic Key",
+    "CWE-323": "Reusing a Nonce, Key Pair in Encryption",
+    "CWE-327": "Use of a Broken or Risky Cryptographic Algorithm",
+    "CWE-329": "Generation of Predictable IV with CBC Mode",
+    "CWE-338": "Use of Cryptographically Weak Pseudo-Random Number "
+               "Generator (PRNG)",
+    "CWE-347": "Improper Verification of Cryptographic Signature",
+    "CWE-352": "Cross-Site Request Forgery (CSRF)",
+    "CWE-377": "Insecure Temporary File",
+    "CWE-434": "Unrestricted Upload of File with Dangerous Type",
+    "CWE-473": "PHP External Variable Modification",
+    "CWE-489": "Active Debug Code",
+    "CWE-502": "Deserialization of Untrusted Data",
+    "CWE-532": "Insertion of Sensitive Information into Log File",
+    "CWE-601": "URL Redirection to Untrusted Site ('Open Redirect')",
+    "CWE-611": "Improper Restriction of XML External Entity Reference",
+    "CWE-614": "Sensitive Cookie in HTTPS Session Without 'Secure' "
+               "Attribute",
+    "CWE-693": "Protection Mechanism Failure",
+    "CWE-798": "Use of Hard-coded Credentials",
+    "CWE-862": "Missing Authorization",
+    "CWE-916": "Use of Password Hash With Insufficient Computational "
+               "Effort",
+    "CWE-918": "Server-Side Request Forgery (SSRF)",
+    "CWE-942": "Permissive Cross-domain Policy with Untrusted Domains",
+    "CWE-943": "Improper Neutralization of Special Elements in Data "
+               "Query Logic",
+    "CWE-1004": "Sensitive Cookie Without 'HttpOnly' Flag",
+    "CWE-1321": "Improperly Controlled Modification of Object "
+                "Prototype Attributes ('Prototype Pollution')",
+    "CWE-1333": "Inefficient Regular Expression Complexity",
+    "CWE-1336": "Improper Neutralization of Special Elements Used in "
+                "a Template Engine",
+}
+
+_CWE_ID_RE = re.compile(r"^CWE-\d+$")
+
+# Stable GUID of the CWE taxonomy component in SARIF output (see
+# write_sarif): rule relationships and result taxa reference the
+# taxonomy through this guid, so consumers can resolve every CWE.
+_CWE_TAXONOMY_GUID = "8601c8ac-675e-4b83-93d8-421527d6c754"
+
+
+def rule_cwe(rule_id):
+    """CWE identifier for one rule id, e.g. "CWE-89"; "" when unknown."""
+    return RULE_CWE.get(rule_id, "")
+
+
+def cwe_help_uri(cwe_id):
+    """MITRE CWE page for one CWE id, e.g. CWE-89."""
+    return f"https://cwe.mitre.org/data/definitions/{cwe_id[4:]}.html"
+
+
+def cwe_taxa(findings=()):
+    """SARIF taxa entries, one per distinct CWE used by RULES.
+
+    In RULES order, each with an id, name, shortDescription and a
+    MITRE helpUri, so SARIF consumers can resolve every finding's
+    CWE. Per-finding CWE overrides (e.g. COOKIE001 CWE-1004,
+    CRY004 CWE-323) are appended after the rule defaults, so a
+    finding's CWE always has a taxonomy index; findings with an
+    empty CWE are skipped and stay valid. Returns a list of
+    (cwe_id, taxa_entry) pairs in order.
+    """
+    order = []
+    for rid, _langs, _fn in RULES:
+        cwe = rule_cwe(rid)
+        if cwe and cwe not in order:
+            order.append(cwe)
+    for finding in findings:
+        cwe = getattr(finding, "cwe", None)
+        if cwe and cwe not in order:
+            order.append(cwe)
+    return [(cwe, {"id": cwe,
+                   "name": _CWE_NAMES.get(cwe, cwe),
+                   "shortDescription": {
+                       "text": _CWE_NAMES.get(cwe, cwe)},
+                   "helpUri": cwe_help_uri(cwe)})
+            for cwe in order]
+
+
+# ---------------------------------------------------------------------------
 # Rule metadata for `scan --explain`
 #
 # The rule functions are the single source of truth for their own
@@ -5306,6 +5539,7 @@ def get_rule_info(rule_id):
         variants = _extract_rule_meta(func, rid)
         return {"id": rid, "languages": list(langs),
                 "severity": variants[0]["severity"] if variants else "",
+                "cwe": rule_cwe(rid),
                 "description": doc,
                 "variants": variants}
     return None
@@ -5331,6 +5565,8 @@ def explain_rule(rule_id):
     print(info["id"])
     print(f"  Languages: {', '.join(info['languages'])}")
     print(f"  Severity: {info['severity']}")
+    if info["cwe"]:
+        print(f"  CWE: {info['cwe']} ({cwe_help_uri(info['cwe'])})")
     if info["description"]:
         print(f"  Description: {info['description']}")
     if len(info["variants"]) == 1:
@@ -5866,9 +6102,16 @@ def _finding_from_dict(d):
     if not isinstance(d, dict):
         return None
     try:
+        # A stored per-finding CWE override (e.g. COOKIE001 CWE-1004)
+        # is restored only if well-formed; anything else falls back
+        # to the rule's CWE, so a tampered cache cannot inject a
+        # bogus CWE into a finding.
+        cwe = d.get("cwe")
+        if not isinstance(cwe, str) or not _CWE_ID_RE.match(cwe):
+            cwe = None
         return Finding(d["rule_id"], d["severity"], d["title"], d["path"],
                        d["line"], d["snippet"], d["why"], d["fix"],
-                       d.get("taint_flow"))
+                       d.get("taint_flow"), cwe=cwe)
     except (KeyError, TypeError):
         return None
 
@@ -6262,11 +6505,25 @@ def write_sarif(findings, out_path, custom_rules=None):
     individual result still carries its own variant's title and fix
     in its message text. Custom rules from .loophole.json (issue #25)
     get a rule card too, marked with "custom": true.
+
+    CWE (Issue #31): the run also carries a `taxonomies` component
+    named "CWE" with one taxa entry per distinct CWE used by the
+    rules (SARIF 2.1.0 reserves `run.taxonomies` for standard
+    taxonomies; `tool.driver.taxa` is for tool-defined ones). Every
+    rule entry links to its CWE via `properties.cwe` and a
+    `relationships` target (guid + index into the taxonomy's taxa),
+    and each result carries the same reference in its own `taxa`, so
+    a CWE is visible per finding as well as per rule.
     """
     meta = _load_all_rule_meta()
+    taxa_pairs = cwe_taxa(findings)
+    taxa_index = {cwe: i for i, (cwe, _entry) in enumerate(taxa_pairs)}
+    cwe_taxonomy = {"name": "CWE", "guid": _CWE_TAXONOMY_GUID,
+                    "taxa": [entry for _cwe, entry in taxa_pairs]}
     rules = []
     for rid, _langs, _fn in RULES:
         variants = meta.get(rid, [])
+        cwe = rule_cwe(rid)
         entry = {"id": rid, "helpUri": rule_help_uri(rid)}
         if variants:
             first = variants[0]
@@ -6282,6 +6539,14 @@ def write_sarif(findings, out_path, custom_rules=None):
             # bare stub (with its doc link) rather than dropping it.
             entry["name"] = rid
             entry["shortDescription"] = {"text": rid}
+            entry["properties"] = {}
+        if cwe:
+            entry["properties"]["cwe"] = cwe
+            entry["relationships"] = [{
+                "target": {"id": cwe, "index": taxa_index[cwe],
+                           "toolComponent": {"guid": _CWE_TAXONOMY_GUID}},
+                "kinds": ["relevant"],
+            }]
         rules.append(entry)
     for rule in custom_rules or []:
         entry = {"id": rule["id"], "helpUri": rule_help_uri(rule["id"]),
@@ -6301,6 +6566,9 @@ def write_sarif(findings, out_path, custom_rules=None):
         "ruleId": f.rule_id,
         "level": level[f.severity],
         "message": {"text": f"{f.title} — {f.fix}"},
+        "taxa": [{"id": f.cwe, "index": taxa_index[f.cwe],
+                  "toolComponent": {"guid": _CWE_TAXONOMY_GUID}}]
+        if f.cwe else [],
         "locations": [{
             "physicalLocation": {
                 "artifactLocation": {"uri": f.path},
@@ -6319,6 +6587,7 @@ def write_sarif(findings, out_path, custom_rules=None):
                 "informationUri": RULE_DOC_URL,
                 "rules": rules,
             }},
+            "taxonomies": [cwe_taxonomy],
             "results": results,
         }],
     }
@@ -6338,7 +6607,9 @@ _HTML_CSS = (
     "6px solid #999;border-radius:4px;padding:.6rem 1rem;margin:.8rem 0}"
     ".finding.critical{border-left-color:#c0392b}.finding.high{"
     "border-left-color:#e67e22}.finding.medium{border-left-color:#2980b9}"
-    ".loc{color:#555;font-family:ui-monospace,monospace}pre{background:"
+    ".loc{color:#555;font-family:ui-monospace,monospace}"
+    ".cwe{color:#555;font-family:ui-monospace,monospace}"
+    "pre{background:"
     "#f6f6f6;padding:.5rem;overflow-x:auto}.taint{color:#c0392b}"
     "h2.critical{color:#c0392b}h2.high{color:#e67e22}h2.medium{"
     "color:#2980b9}")
@@ -6370,6 +6641,8 @@ def write_html(findings, out_path):
             parts.append(f'<div class="finding {sev}">')
             parts.append(f"<h3>{esc(f.rule_id)} — {esc(f.title)}</h3>")
             parts.append(f'<p class="loc">{esc(f.path)}:{f.line}</p>')
+            if f.cwe:
+                parts.append(f'<p class="cwe">CWE: {esc(f.cwe)}</p>')
             parts.append(f"<pre>{esc(f.snippet)}</pre>")
             if f.taint:
                 parts.append(f'<p class="taint">taint: '
@@ -6455,10 +6728,10 @@ def write_gitlab(findings, out_path):
     the baseline key, `category` is always "sast", `severity` maps
     Loophole's critical/high/medium onto GitLab's Critical/High/
     Medium, and `identifiers` carries the Loophole rule id (with a
-    link to the rule docs; a CWE identifier is added once rules
-    carry CWE ids). `confidence` is High for taint-tracked findings
-    and Medium otherwise. A clean scan emits an empty
-    `vulnerabilities` list with the same `scan` block.
+    link to the rule docs) plus the rule's CWE identifier (with a
+    link to the MITRE CWE page). `confidence` is High for
+    taint-tracked findings and Medium otherwise. A clean scan emits
+    an empty `vulnerabilities` list with the same `scan` block.
     """
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     vulns = [{
@@ -6476,7 +6749,12 @@ def write_gitlab(findings, out_path):
             "name": f"Loophole {f.rule_id}",
             "value": f.rule_id,
             "url": rule_help_uri(f.rule_id),
-        }],
+        }] + ([{
+            "type": "cwe",
+            "name": f.cwe,
+            "value": f.cwe[4:],
+            "url": cwe_help_uri(f.cwe),
+        }] if f.cwe else []),
         "location": {"file": f.path, "start_line": f.line,
                      "end_line": f.line},
     } for f in findings]
@@ -6786,10 +7064,10 @@ def main(argv=None):
         rules_config = load_config(args.config,
                                    args.paths[0] if args.paths else ".")
         for rid, langs, _fn in RULES:
-            print(f"{rid:10} {','.join(langs)}")
+            print(f"{rid:10} {rule_cwe(rid):10} {','.join(langs)}")
         for rule in rules_config.get("custom_rules", []):
-            print(f"{rule['id']:10} {','.join(rule['languages'])} "
-                  f"(custom)")
+            print(f"{rule['id']:10} {'':10} "
+                  f"{','.join(rule['languages'])} (custom)")
         print(f"\n{len(RULES)} rules total.")
         return 0
 
