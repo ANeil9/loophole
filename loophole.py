@@ -212,11 +212,22 @@ LANG_BY_EXT = {
     ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js",
     ".ts": "js", ".tsx": "js",          # TypeScript handled by the JS engine
     ".mts": "js", ".cts": "js",         # explicit ESM / CJS TypeScript modules
-    ".py": "py",
+    ".py": "py", ".pyw": "py",          # .pyw is the Windows GUI script ext
     ".go": "go",
     ".php": "php", ".phtml": "php",
     ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
+    ".rake": "rb", ".gemspec": "rb",    # plain Ruby under another name
 }
+
+# Extensionless (or oddly suffixed) files whose name alone settles the
+# language. config.ru is listed here rather than mapping all of ".ru",
+# which is not a Ruby extension in general.
+LANG_BY_NAME = {
+    "rakefile": "rb", "gemfile": "rb", "guardfile": "rb",
+    "capfile": "rb", "vagrantfile": "rb", "config.ru": "rb",
+}
+
+SHEBANG_SNIFF_BYTES = 128
 
 DEFAULT_EXCLUDES = {
     ".git", "node_modules", "vendor", "__pycache__", ".venv", "venv",
@@ -224,9 +235,62 @@ DEFAULT_EXCLUDES = {
 }
 
 
+def _interpreter_lang(name):
+    """The language an interpreter name stands for, or None.
+
+    Version suffixes are ordinary in a shebang (`python3`, `ruby2.7`),
+    so they are matched rather than enumerated.
+    """
+    name = name.lower()
+    if re.fullmatch(r"python[\d.]*", name):
+        return "py"
+    if re.fullmatch(r"ruby[\d.]*", name):
+        return "rb"
+    if re.fullmatch(r"php[\d.]*", name):
+        return "php"
+    if name in ("node", "nodejs"):
+        return "js"
+    return None
+
+
+def shebang_lang(path):
+    """The language named by a script's `#!` line, or None.
+
+    Reads only the first line, the way skip_reason() already reads a
+    file head. `env`, its `-S`, and interpreter flags are stepped over,
+    so `#!/usr/bin/env -S python3 -u` resolves like `#!/usr/bin/python3`.
+    """
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(SHEBANG_SNIFF_BYTES)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    for word in first[2:].decode("utf-8", errors="replace").split():
+        base = os.path.basename(word)
+        if base in ("env", "-S") or base.startswith("-"):
+            continue
+        lang = _interpreter_lang(base)
+        if lang:
+            return lang
+        break  # the interpreter is the first real word; stop there
+    return None
+
+
 def detect_lang(path):
-    _, ext = os.path.splitext(path)
-    return LANG_BY_EXT.get(ext.lower())
+    """The language to scan a file as, or None to leave it alone.
+
+    The extension decides when there is one. A file without one is
+    matched by name (Rakefile, Gemfile, …) and then by its shebang, so
+    extensionless scripts are no longer invisible (issue #226).
+    """
+    base = os.path.basename(path)
+    _, ext = os.path.splitext(base)
+    if ext:
+        return (LANG_BY_EXT.get(ext.lower()) or
+                LANG_BY_NAME.get(base.lower()))
+    return LANG_BY_NAME.get(base.lower()) or shebang_lang(path)
 
 
 # ---------------------------------------------------------------------------

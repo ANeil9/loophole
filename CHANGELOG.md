@@ -144,6 +144,19 @@ All notable changes to Loophole are documented here.
   stderr and exits 2, matching the existing baseline and config
   handling. A writable path behaves exactly as before.
 
+- **Source files without a known extension are now detected
+  (fixes #226)** — detection was purely `LANG_BY_EXT`, so a `.rake`
+  task, a `.pyw` script, a `Rakefile`, a `config.ru` and any
+  extensionless script with a shebang were silently never scanned,
+  though the same content in a `.rb` or `.py` file fired at once.
+  `.pyw`, `.rake` and `.gemspec` join the extension table; a file
+  with no extension is matched by well-known name and then by its
+  `#!` line, stepping over `env`, `-S` and interpreter flags and
+  allowing version suffixes (`#!/usr/bin/env -S python3 -u`,
+  `#!/usr/bin/ruby2.7`). A README, a Makefile and a `#!/bin/sh`
+  script stay unscanned. `config.ru` is matched by name rather than
+  mapping all of `.ru`, which is not a Ruby extension in general.
+
 - **UTF-16 source is scanned instead of skipped (fixes #227)** — the
   binary sniff treated any NUL byte in the first 8 KB as binary, and
   UTF-16 text is NUL-dense, so ordinary Windows-authored source was

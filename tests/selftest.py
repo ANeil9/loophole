@@ -1034,6 +1034,56 @@ class TestFixtures(unittest.TestCase):
                 self.assertTrue(os.path.exists(path),
                                 f"{flag} wrote no report")
 
+    def test_detects_source_without_a_known_extension(self):
+        """Issue #226: .rake, .pyw, well-known extensionless names and
+        shebang scripts are plain source, but extension-only detection
+        left them unscanned. Bodies are concatenated so this file
+        carries no literal taint flow for Loophole to flag on itself."""
+        py_body = "u = input()\n" + "open" + "(u)\n"
+        rb_body = 'u = params[:id]\n' + 'User.where("name = #{u}")\n'
+        cases = [
+            ("task.rake", rb_body, "SQLI005"),
+            ("lib.gemspec", rb_body, "SQLI005"),
+            ("script.pyw", py_body, "PATH001"),
+            ("Rakefile", rb_body, "SQLI005"),
+            ("config.ru", rb_body, "SQLI005"),
+            ("runme", "#!/usr/bin/env python3\n" + py_body, "PATH001"),
+            ("boot", "#!/usr/bin/env -S python3 -u\n" + py_body,
+             "PATH001"),
+            ("legacy", "#!/usr/bin/python3.11\n" + py_body, "PATH001"),
+            ("rbtask", "#!/usr/bin/ruby2.7\n" + rb_body, "SQLI005"),
+        ]
+        for name, body, rule in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = os.path.join(tmp, name)
+                    with open(target, "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(target)
+                    self.assertEqual(
+                        [f["rule_id"] for f in data["findings"]], [rule],
+                        f"{name} was not scanned as expected")
+
+    def test_leaves_non_source_files_alone(self):
+        """Issue #226: sniffing a shebang must not drag in files that
+        are not source — a README, a Makefile and a shell script stay
+        unscanned."""
+        cases = [
+            ("README", "Just a readme, nothing to scan.\n"),
+            ("Makefile", "all:\n\techo hi\n"),
+            ("deploy", "#!/bin/sh\necho hi\n"),
+            ("notes.txt", "plain text\n"),
+        ]
+        for name, body in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = os.path.join(tmp, name)
+                    with open(target, "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(target)
+                    self.assertEqual(data["findings"], [],
+                                     f"{name} should not be scanned")
+
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
         error and scans nothing, instead of silently disabling the
