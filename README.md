@@ -638,7 +638,7 @@ loophole/
 ├── README.md
 └── tests/
     ├── selftest.py        # python3 tests/selftest.py
-    └── fixtures/          # 20 fixtures (10 vulnerable + 10 clean)
+    └── fixtures/          # 35 fixtures (18 vulnerable + 17 clean)
 ```
 
 ## Contributing
