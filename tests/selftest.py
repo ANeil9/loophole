@@ -907,6 +907,53 @@ class TestFixtures(unittest.TestCase):
             self.assertTrue(data["findings"])
             self.assertEqual(data["summary"]["skipped"], 1)
 
+    def test_utf16_source_is_scanned_not_skipped(self):
+        """Issue #227: UTF-16 source is NUL-dense, so the binary sniff
+        threw away perfectly ordinary Windows-authored code. Every
+        UTF-16 flavour must now be transcoded and scanned."""
+        src = "u = input()\nopen(u)\n"
+        flavours = {
+            "bom_le.py": src.encode("utf-16"),
+            "bom_be.py": b"\xfe\xff" + src.encode("utf-16-be"),
+            "nobom_le.py": src.encode("utf-16-le"),
+            "nobom_be.py": src.encode("utf-16-be"),
+        }
+        for name, raw in flavours.items():
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "wb") as fh:
+                        fh.write(raw)
+                    code, data = scan_json(tmp)
+                    self.assertEqual(
+                        data["summary"]["skipped"], 0,
+                        "UTF-16 text must not be counted as binary")
+                    self.assertEqual(
+                        [f["rule_id"] for f in data["findings"]],
+                        ["PATH001"],
+                        "the same source as UTF-8 fires PATH001")
+                    self.assertEqual(code, 1)
+
+    def test_real_binaries_still_skipped(self):
+        """Issue #227: widening the sniff for UTF-16 must not let real
+        binaries through. A PNG keeps being skipped even under a .py
+        name, and UTF-32 is not mistaken for UTF-16 by its leading
+        FF FE."""
+        png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+               b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00")
+        binaries = {
+            "pic.py": png,
+            "utf32.py": "u = input()\nopen(u)\n".encode("utf-32-le"),
+        }
+        for name, raw in binaries.items():
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "wb") as fh:
+                        fh.write(raw)
+                    _code, data = scan_json(tmp)
+                    self.assertEqual(data["findings"], [])
+                    self.assertEqual(data["summary"]["skipped"], 1,
+                                     "a real binary must stay skipped")
+
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
         error and scans nothing, instead of silently disabling the
