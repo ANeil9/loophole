@@ -2,7 +2,7 @@
 
 All notable changes to Loophole are documented here.
 
-## Unreleased
+## 1.3.0 — 2026-11-30
 
 ### New rules (62 → 72)
 
@@ -101,6 +101,22 @@ All notable changes to Loophole are documented here.
   only fresh scans go to the pool). When no pool can be started the
   scan falls back to sequential with a warning instead of failing.
 
+- **GitLab SAST report (`--gitlab`, PR #66)** — findings in GitLab's
+  SAST report format, so GitLab CI security dashboards can ingest a
+  Loophole scan next to the existing SARIF, JUnit and HTML outputs.
+- **GitHub annotation mode (`--annotations`, PR #106)** — findings as
+  GitHub workflow commands, so they appear inline on the Files
+  Changed tab of a pull request in any Actions workflow.
+- **Machine-readable rule list (`scan --rules --json`, fixes #149)**
+  — the full rule catalogue (id, languages, severity, title,
+  help_uri) as JSON, for tooling that wants to build on Loophole.
+- **`--severity` now applies to the whole run (PR #257)** — the
+  threshold filters reports, the baseline comparison and the exit
+  code consistently, instead of only part of the output.
+- **GitHub Action inputs for config and baseline (PR #193)** — the
+  published Action accepts `config` and `baseline` inputs, matching
+  what the CLI already supported.
+
 ### Taint & coverage
 
 - **EVAL002 (JavaScript)** — also flags string or dynamically
@@ -133,6 +149,24 @@ All notable changes to Loophole are documented here.
   comments do not taint a variable.
 
 ### Rule updates
+
+- **CWE identifiers on every rule (fixes #31, PR #112)** — all 72
+  rules now carry their CWE id, and findings, `--explain` output and
+  SARIF results expose it, so results map directly onto the weakness
+  taxonomy the rest of the security tooling speaks.
+- **Taint through helper functions (PR #235)** — taint now propagates
+  through function parameters and return values, so a source wrapped
+  in a helper still fires at the sink.
+- **More file types scanned (PR #104)** — `.mts`, `.cts` and
+  `.phtml` files are picked up alongside their base languages.
+- **Baseline matches across path spellings (PR #132)** — the same
+  finding recorded from a different scan-root spelling (relative vs
+  absolute, `./`-prefixed) now matches its baseline entry instead of
+  resurfacing as new; multi-path findings are deduped across
+  spellings too (PR #240).
+- **Custom-rule fixes (PR #185)** — `skip=` works for digit-less
+  custom rule ids, and a config severity override now applies to
+  custom rules as it does to built-ins.
 
 - **SQLI002 (Python)** — Django's raw-SQL escape hatches and SQLAlchemy
   `text()` are now sinks (fixes #89): `Model.objects.raw()` /
@@ -237,6 +271,23 @@ All notable changes to Loophole are documented here.
   now exits 2 with `loophole: --max-size must be >= 0` and scans
   nothing. `0` still disables the cap and positive values still cap,
   as documented.
+
+- **JUnit reports stay well-formed (PR #238)** — finding text with
+  XML-invalid characters is escaped, so a hostile filename or snippet
+  can no longer corrupt the report CI dashboards parse.
+- **`--cache` warms again when several rules are disabled (PR #183)**
+  — with two or more rules disabled in config, the cache never
+  warmed and every run rescanned everything; it now caches as
+  intended.
+- **CRY001/CRY002 `--fix-dry` no longer renames hash variables
+  (PR #196)** — the suggested fix rewrote the variable holding the
+  digest as if it were the algorithm; the suggestion now matches the
+  code. The JS CRY004 pattern also matches the IV argument correctly
+  (PR #176), and PHP JWT002 matching is fixed with fixture coverage
+  for PHP JWT and JS deserialization (PR #109).
+- **Swallowed rule exceptions are visible (PR #135)** — a rule that
+  throws no longer fails silently: the exception is reported under
+  `LOOPHOLE_DEBUG` and counted in the JSON summary.
 
 ## 1.2.2 — 2026-11-27
 
