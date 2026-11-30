@@ -41,4 +41,4 @@ otp = rand(100000..999999) # RAND005 (OTP)
 safe_token = SecureRandom.hex(32) # safe: SecureRandom
 
 Digest::MD5.hexdigest(password) # CRY001 (MD5 password hash)
-Digest::SHA1.hexdigest(password) # CRY001 (SHA-1 password hash)
+Digest::SHA1.hexdigest(password) # CRY002 (SHA-1 password hash)
