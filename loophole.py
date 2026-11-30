@@ -5528,12 +5528,15 @@ def _custom_rule_info(rule):
     """get_rule_info()-shaped metadata for a rule from a config file.
 
     A custom rule has exactly one variant: its own severity, title,
-    why and fix.
+    why and fix. Config files carry no CWE, so "cwe" is "" — the same
+    value rule_cwe() gives a built-in with no mapping, which keeps
+    explain_rule()'s `if info["cwe"]` working for both branches.
     """
     severity = rule.get("severity", "")
     return {"id": str(rule.get("id", "")),
             "languages": list(rule.get("languages", [])),
             "severity": severity,
+            "cwe": "",
             "description": "",
             "custom": True,
             "variants": [{"severity": severity,

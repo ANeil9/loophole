@@ -1113,6 +1113,21 @@ class TestFixtures(unittest.TestCase):
                          "Acme secret"):
                 self.assertIn(part, proc.stdout)
 
+    def test_custom_rule_info_matches_built_in_shape(self):
+        """A custom rule's metadata must carry every key a built-in
+        does. explain_rule() reads those keys directly, so a key
+        added to the built-in branch alone (e.g. "cwe" in #112)
+        turns --explain on a custom rule into a KeyError."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        rule = {"id": "ACME001", "severity": "high", "languages": ["py"],
+                "title": "t", "why": "w", "fix": "f"}
+        built_in = loophole.get_rule_info("PATH001")
+        custom = loophole._custom_rule_info(rule)
+        missing = set(built_in) - set(custom)
+        self.assertFalse(missing,
+                         f"custom rule metadata is missing {sorted(missing)}")
+
     def test_explain_suggests_a_near_miss_custom_rule(self):
         """Issue #200: an unknown id still exits 2, and the
         "did you mean" hint now reaches custom ids too."""
