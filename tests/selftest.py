@@ -3106,6 +3106,98 @@ class TestCache(unittest.TestCase):
             self.assertEqual(code1, code2)
 
 
+class TestParallelScan(unittest.TestCase):
+    """--jobs must not change results (issue #28): the same tree
+    scanned with --jobs 1 and --jobs 4 produces byte-identical JSON
+    reports and the same exit code, with or without --cache, and
+    over overlapping roots."""
+
+    def _scan_raw(self, *args):
+        """Run the scanner with the given args after `scan`, return
+        (exit_code, raw JSON report bytes)."""
+        with tempfile.NamedTemporaryFile(suffix=".json",
+                                         delete=False) as tmp:
+            out = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan"] + list(args) +
+                ["--json", out, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            with open(out, "rb") as fh:
+                return proc.returncode, fh.read()
+        finally:
+            os.unlink(out)
+
+    def test_jobs_identical_json_bytes(self):
+        code1, raw1 = self._scan_raw(FIX, "--jobs", "1")
+        code4, raw4 = self._scan_raw(FIX, "--jobs", "4")
+        self.assertEqual(code1, code4,
+                         "--jobs changed the exit code")
+        self.assertEqual(raw1, raw4,
+                         "--jobs 4 JSON must be byte-identical "
+                         "to --jobs 1")
+
+    def test_jobs_zero_matches_one(self):
+        code1, raw1 = self._scan_raw(FIX, "--jobs", "1")
+        code0, raw0 = self._scan_raw(FIX, "--jobs", "0")
+        self.assertEqual(code1, code0,
+                         "--jobs 0 changed the exit code")
+        self.assertEqual(raw1, raw0,
+                         "--jobs 0 JSON must be byte-identical "
+                         "to --jobs 1")
+
+    def test_jobs_identical_multi_root(self):
+        # The same tree passed twice: the second root reuses the
+        # first root's results, and the dedupe that follows must see
+        # the files in the same order at any job count.
+        code1, raw1 = self._scan_raw(FIX, FIX, "--jobs", "1")
+        code4, raw4 = self._scan_raw(FIX, FIX, "--jobs", "4")
+        self.assertEqual(code1, code4,
+                         "--jobs changed the exit code on a "
+                         "multi-root scan")
+        self.assertEqual(raw1, raw4,
+                         "--jobs 4 JSON must be byte-identical "
+                         "to --jobs 1 on a multi-root scan")
+
+    def test_jobs_with_cache_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache1 = os.path.join(tmp, "c1.json")
+            cache4 = os.path.join(tmp, "c4.json")
+            code1, raw1 = self._scan_raw(
+                FIX, "--jobs", "1", "--cache", cache1)
+            code1w, raw1w = self._scan_raw(
+                FIX, "--jobs", "1", "--cache", cache1)
+            code4, raw4 = self._scan_raw(
+                FIX, "--jobs", "4", "--cache", cache4)
+            code4w, raw4w = self._scan_raw(
+                FIX, "--jobs", "4", "--cache", cache4)
+            self.assertEqual(code1, code4)
+            self.assertEqual(raw1, raw4,
+                             "--jobs 4 cold-cache JSON must be "
+                             "byte-identical to --jobs 1")
+            self.assertEqual(code1w, code4w)
+            self.assertEqual(raw1w, raw4w,
+                             "--jobs 4 warm-cache JSON must be "
+                             "byte-identical to --jobs 1")
+            # A warm cache must not change the findings themselves —
+            # only the summary's cached count moves (0 -> N).
+            data1 = json.loads(raw1)
+            data1w = json.loads(raw1w)
+            self.assertEqual(data1["findings"], data1w["findings"],
+                             "a warm cache must not change the findings")
+            self.assertGreater(data1w["summary"]["cached"], 0,
+                               "the warm run served nothing from cache")
+
+    def test_jobs_negative_rejected(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", FIX, "--jobs", "-1",
+             "--no-color"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 2,
+                         "--jobs -1 must exit 2")
+        self.assertIn("--jobs must be >= 0", proc.stderr)
+
+
 def scan_many(paths, *extra):
     """Run the scanner over several paths, return (exit_code, report)."""
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
