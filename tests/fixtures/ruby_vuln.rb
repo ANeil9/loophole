@@ -42,3 +42,12 @@ safe_token = SecureRandom.hex(32) # safe: SecureRandom
 
 Digest::MD5.hexdigest(password) # CRY001 (MD5 password hash)
 Digest::SHA1.hexdigest(password) # CRY002 (SHA-1 password hash)
+
+@user = User.new(params[:user]) # MASS001 (raw params)
+@account.update(params[:account]) # MASS001
+User.create(params[:user]) # MASS001
+user.assign_attributes(params[:user]) # MASS001
+attrs = params[:user] # tainted
+User.new(attrs) # MASS001 (tainted var)
+@user.update_attributes(params[:user]) # MASS001
+User.create!(params[:user]) # MASS001 (bang variant)
