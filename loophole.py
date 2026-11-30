@@ -5554,14 +5554,54 @@ SKIP_SNIFF_BYTES = 8192
 DEFAULT_MAX_SIZE_KB = 1024
 
 
+def utf16_encoding(sniff):
+    """The UTF-16 codec `sniff` is written in, or None for anything else.
+
+    UTF-16 text is NUL-dense — every ASCII character carries a \\x00
+    partner — so the plain "a NUL means binary" test threw away
+    perfectly ordinary Windows-authored source (issue #227).
+
+    A BOM is decisive. Without one, ASCII-range text still keeps its
+    NUL in the same half of every two-byte code unit, which no real
+    binary format does across a whole 8 KB window; requiring that half
+    to be entirely NUL and the other half to hold none keeps images and
+    compiled output on the binary side.
+    """
+    if sniff.startswith(b"\xff\xfe\x00\x00"):
+        return None  # UTF-32LE: a UTF-16 BOM by prefix, but not UTF-16
+    if sniff.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"  # the codec reads the BOM and strips it
+    pairs = sniff[:len(sniff) - len(sniff) % 2]
+    if len(pairs) < 2 or b"\x00" not in pairs:
+        return None
+    lead, trail = pairs[0::2], pairs[1::2]
+    if 0 not in lead and trail.count(0) == len(trail):
+        return "utf-16-le"
+    if 0 not in trail and lead.count(0) == len(lead):
+        return "utf-16-be"
+    return None
+
+
+def read_text(path):
+    """A file's text, decoding UTF-16 when that is what it holds.
+
+    Anything else is read as UTF-8 with replacement, as before.
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    return raw.decode(utf16_encoding(raw[:SKIP_SNIFF_BYTES]) or "utf-8",
+                      errors="replace")
+
+
 def skip_reason(path, max_size_kb=None):
     """Why a file must not be scanned, or None when it should be.
 
-    A file is skipped when its first 8 KB contain a NUL byte (binary)
-    or when it is larger than max_size_kb kilobytes. max_size_kb of
-    None means the default (1024 KB); 0 disables the size cap. Binary
-    files are always skipped. Unreadable files are not skipped here —
-    scan_file() already returns no findings for those.
+    A file is skipped when its first 8 KB contain a NUL byte that is
+    not UTF-16 text (binary) or when it is larger than max_size_kb
+    kilobytes. max_size_kb of None means the default (1024 KB); 0
+    disables the size cap. Binary files are always skipped. Unreadable
+    files are not skipped here — scan_file() already returns no
+    findings for those.
     """
     if max_size_kb is None:
         max_size_kb = DEFAULT_MAX_SIZE_KB
@@ -5573,10 +5613,11 @@ def skip_reason(path, max_size_kb=None):
         return "oversized"
     try:
         with open(path, "rb") as fh:
-            if b"\x00" in fh.read(SKIP_SNIFF_BYTES):
-                return "binary"
+            sniff = fh.read(SKIP_SNIFF_BYTES)
     except OSError:
         return None
+    if b"\x00" in sniff and not utf16_encoding(sniff):
+        return "binary"
     return None
 
 
@@ -5596,8 +5637,7 @@ def scan_file(path, config=None, max_size_kb=None):
     if not lang:
         return []
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
+        lines = read_text(path).splitlines()
     except OSError:
         return []
     disabled = config.get("disable", ()) if config else ()
@@ -6567,7 +6607,7 @@ def build_parser():
                    help="skip files larger than KB kilobytes (default: "
                         "1024); 0 disables the size cap. Files with a "
                         "NUL byte in the first 8 KB are always skipped "
-                        "as binary.")
+                        "as binary, unless they are UTF-16 text.")
     s.add_argument("--no-color", action="store_true",
                    help="disable colored output")
     s.add_argument("--config", metavar="FILE",
@@ -6735,8 +6775,7 @@ def main(argv=None):
         files_lines = {}
         for path in {f.path for f in findings}:
             try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
-                    files_lines[path] = fh.read().splitlines()
+                files_lines[path] = read_text(path).splitlines()
             except OSError:
                 continue
         print_fix_dry(findings, files_lines)

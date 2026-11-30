@@ -134,6 +134,16 @@ All notable changes to Loophole are documented here.
 
 ### Bug fixes
 
+- **UTF-16 source is scanned instead of skipped (fixes #227)** — the
+  binary sniff treated any NUL byte in the first 8 KB as binary, and
+  UTF-16 text is NUL-dense, so ordinary Windows-authored source was
+  dropped with nothing but a `1 file(s) skipped` line. A UTF-16 BOM,
+  or NUL bytes filling one half of every two-byte code unit, now mark
+  the file as text and it is transcoded before scanning; `--fix-dry`
+  reads it the same way, so snippets are no longer mojibake.
+  Genuinely binary files stay skipped, including a PNG under a `.py`
+  name and UTF-32, whose leading `FF FE` looks like a UTF-16 BOM.
+
 - **Explicit files no longer bypass `.loopholeignore` (fixes #155)**
   — a file passed directly on the command line used to be scanned
   even when it matched the ignore file (or `--exclude`), while the
