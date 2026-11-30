@@ -636,6 +636,45 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(listing_count.group(1), total.group(1),
                          "action.yml rule count differs from --rules")
 
+    def test_rules_json_schema(self):
+        """`scan --rules --json` emits a valid JSON catalogue (issue
+        #149): one object per rule with id, languages, severity, title
+        and help_uri, in the same order as the plain --rules list."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "rules.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--rules",
+                 "--json", out_path, "."],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0,
+                             f"--rules --json failed: {proc.stderr}")
+            with open(out_path, encoding="utf-8") as fh:
+                catalogue = json.load(fh)
+        plain = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--rules", "."],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(plain.returncode, 0)
+        ids = re.findall(r"^([A-Z]+\d{3}) ", plain.stdout, re.MULTILINE)
+        self.assertIsInstance(catalogue, list)
+        self.assertEqual(len(catalogue), len(ids),
+                         "JSON catalogue does not cover every --rules rule")
+        self.assertEqual([entry["id"] for entry in catalogue], ids,
+                         "JSON catalogue order differs from --rules")
+        for entry in catalogue:
+            with self.subTest(rule=entry.get("id")):
+                self.assertEqual(set(entry),
+                                 {"id", "languages", "severity", "title",
+                                  "help_uri"})
+                self.assertIsInstance(entry["languages"], list)
+                self.assertTrue(entry["languages"])
+                self.assertIn(entry["severity"],
+                              ("critical", "high", "medium"))
+                self.assertTrue(entry["title"])
+                self.assertEqual(
+                    entry["help_uri"],
+                    "https://github.com/rootsiemen/loophole#rule-"
+                    + entry["id"].lower())
+
     def test_action_config_baseline_inputs(self):
         """action.yml exposes config/baseline inputs (issue #148) and
         passes them to the scanner only when set."""
