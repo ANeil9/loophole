@@ -1693,6 +1693,60 @@ class TestFixtures(unittest.TestCase):
                 "keep.py should be ignored again when a later "
                 "pattern re-ignores it")
 
+    def test_loopholeignore_explicit_file(self):
+        """Issue #155: a file passed directly on the command line
+        follows .loopholeignore (and --exclude) instead of bypassing
+        them; a '!pattern' re-includes it; and the 'scanned 0 files'
+        warning says the files were ignored instead of claiming
+        nothing scannable was found."""
+        vuln = ("import hashlib\n"
+                "h = hashlib.sha1(password.encode()).hexdigest()\n")
+        with tempfile.TemporaryDirectory() as d:
+            secret = os.path.join(d, "secret.py")
+            with open(secret, "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+                fh.write("secret.py\n")
+
+            # explicit file: skipped, counted, exit 0
+            proc, report = run_scan_full(secret)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["ignored"], 1,
+                             "JSON summary should count the explicitly "
+                             "passed ignored file")
+            self.assertIn("1 file(s) skipped by .loopholeignore",
+                          proc.stdout)
+            self.assertIn("scanned 0", proc.stderr)
+            self.assertIn("all scannable files were ignored/excluded",
+                          proc.stderr)
+            self.assertNotIn("(nothing scannable found)", proc.stderr)
+
+            # dir scan of the same tree: same warning distinction
+            proc, report = run_scan_full(d)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+            self.assertIn("scanned 0", proc.stderr)
+            self.assertNotIn("(nothing scannable found)", proc.stderr)
+
+            # '!pattern' re-includes the explicit file
+            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+                fh.write("secret.py\n!secret.py\n")
+            code, findings = scan(secret)
+            self.assertEqual(code, 1)
+            self.assertTrue(
+                any(f["rule_id"] == "CRY002" for f in findings),
+                "negated secret.py was not scanned when passed "
+                "explicitly")
+
+            # --exclude skips the explicit file too (ignore file
+            # removed, so only --exclude can skip it)
+            os.unlink(os.path.join(d, ".loopholeignore"))
+            proc, report = run_scan_full(secret, "--exclude",
+                                         "secret.py")
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+
     def test_fail_on_threshold(self):
         """--fail-on sets the exit-code threshold: a medium-only tree
         exits 0 by default, 1 with --fail-on medium, and 0 with
