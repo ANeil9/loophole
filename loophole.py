@@ -1653,7 +1653,7 @@ def _sqli_php(ctx):
     return out
 
 
-def _rb_call_args(ctx, start_line, func_pat):
+def _rb_call_args(ctx, start_line, func_pat, code_lines=None):
     """Yield (match, args) for every func_pat call starting on start_line.
 
     Parenthesized calls are collected across physical lines until the
@@ -1664,11 +1664,11 @@ def _rb_call_args(ctx, start_line, func_pat):
     The current line is checked for a call start first, so lines with
     no sink do not pay for joining the rest of the file.
     """
-    first_line = _code_line(ctx.lines[start_line - 1], "rb")
+    if code_lines is None:
+        code_lines = [_code_line(l, "rb") for l in ctx.lines]
+    first_line = code_lines[start_line - 1]
     if not re.search(func_pat, first_line):
         return
-    code_lines = [_code_line(l, "rb") for l in ctx.lines]
-    first_line = code_lines[start_line - 1]
     text = "\n".join(code_lines[start_line - 1:])
     for m in re.finditer(func_pat + r"\s*\(", first_line):
         start = m.end()  # just after '('; same offset in joined text
@@ -2325,6 +2325,44 @@ def rule_RAND003(ctx):
 # CRY — weak crypto
 # ---------------------------------------------------------------------------
 
+def _rb_hash_code(lines):
+    """Join Ruby lines after removing line and block comments.
+
+    `_rb_code_line` preserves string contents while stripping `#` comments.
+    Ruby's `=begin`/`=end` block comments are removed here too, preserving
+    one output line per input line so finding locations remain stable.
+    """
+    code = []
+    in_block_comment = False
+    for line in lines:
+        stripped = line.lstrip()
+        if in_block_comment:
+            if re.match(r"=end(?:\s|$)", stripped):
+                in_block_comment = False
+            code.append("")
+        elif re.match(r"=begin(?:\s|$)", stripped):
+            in_block_comment = True
+            code.append("")
+        else:
+            code.append(_code_line(line, "rb"))
+    return "\n".join(code)
+
+
+def _rb_password_digest_findings(ctx, rule_id, digest, title, why, fix):
+    """Find weak Ruby password digests across lines, excluding comments."""
+    code_lines = _rb_hash_code(ctx.lines).split("\n")
+    call_pattern = (r"Digest::" + re.escape(digest)
+                    + r"\s*\.\s*hexdigest\b")
+    findings = []
+    seen_lines = set()
+    for line in range(1, len(code_lines) + 1):
+        for _, args in _rb_call_args(ctx, line, call_pattern, code_lines):
+            if re.search(r"password", args, re.IGNORECASE) and line not in seen_lines:
+                seen_lines.add(line)
+                findings.append(ctx.hit(rule_id, "high", title, line, why, fix))
+    return findings
+
+
 def rule_CRY001(ctx):
     """MD5 used with passwords."""
     pats = {
@@ -2336,14 +2374,19 @@ def rule_CRY001(ctx):
                r"password.{0,60}(md5\.New|md5\.Sum)"],
         "php": [r"(?i)(md5\s*\().{0,60}password|"
                r"password.{0,60}\bmd5\s*\("],
-        "rb": [r"(?i)Digest::(MD5|SHA1)\b.{0,60}password|"
-               r"password.{0,60}Digest::(MD5|SHA1)\b"],
     }
-    return regex_rule(
+    findings = regex_rule(
         ctx, "CRY001", "high", "MD5 used for password hashing", pats,
         "MD5 is broken (collisions in seconds) and far too fast — password "
         "hashes fall to brute force almost instantly.",
         "Use bcrypt, scrypt or Argon2id (never fast hashes) for passwords.")
+    if ctx.lang == "rb":
+        findings.extend(_rb_password_digest_findings(
+            ctx, "CRY001", "MD5", "MD5 used for password hashing",
+            "MD5 is broken (collisions in seconds) and far too fast — password "
+            "hashes fall to brute force almost instantly.",
+            "Use bcrypt, scrypt or Argon2id (never fast hashes) for passwords."))
+    return findings
 
 
 def rule_CRY002(ctx):
@@ -2358,11 +2401,18 @@ def rule_CRY002(ctx):
         "php": [r"(?i)(sha1\s*\().{0,60}password|"
                r"password.{0,60}\bsha1\s*\("],
     }
-    return regex_rule(
+    findings = regex_rule(
         ctx, "CRY002", "high", "SHA-1 used for password hashing", pats,
         "SHA-1 is shattered (practical collisions) and too fast for password "
         "storage.",
         "Use bcrypt, scrypt or Argon2id for passwords.")
+    if ctx.lang == "rb":
+        findings.extend(_rb_password_digest_findings(
+            ctx, "CRY002", "SHA1", "SHA-1 used for password hashing",
+            "SHA-1 is shattered (practical collisions) and too fast for password "
+            "storage.",
+            "Use bcrypt, scrypt or Argon2id for passwords."))
+    return findings
 
 
 def rule_CRY003(ctx):
@@ -4955,7 +5005,7 @@ RULES = [
     ("RAND002", ("py",), rule_RAND002),
     ("RAND003", ("go",), rule_RAND003),
     ("CRY001", ("js", "py", "go", "php", "rb"), rule_CRY001),
-    ("CRY002", ("js", "py", "go", "php"), rule_CRY002),
+    ("CRY002", ("js", "py", "go", "php", "rb"), rule_CRY002),
     ("CRY003", ("js", "py", "go", "php"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
