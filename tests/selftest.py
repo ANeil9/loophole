@@ -1288,6 +1288,123 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_taint_crosses_helper_parameters_and_returns(self):
+        """Issue #223: a helper parameter that every call passes tainted
+        is tainted inside the helper, and a helper returning tainted data
+        taints its callers' variables. A helper also called with clean
+        data keeps its parameter clean."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "def show(p):\n"
+            "    open(p)\n"
+            "\n"
+            "q = input()\n"
+            "show(q)\n"
+            "\n"
+            "def getq():\n"
+            "    return input()\n"
+            "\n"
+            "r = getq()\n"
+            "open(r)\n"
+            "\n"
+            "def clean(p):\n"
+            "    open(p)\n"
+            "\n"
+            "clean('a.txt')\n"
+            "clean(input())\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = [f for f in loophole.scan_file(path)
+                        if f.rule_id == "PATH001"]
+            self.assertEqual(sorted(f.line for f in findings), [2, 11],
+                             "helper param and helper return must taint "
+                             "their callers' sinks (lines 2 and 11)")
+            self.assertIn("input()", findings[0].taint,
+                          "taint note should name the original source")
+        finally:
+            os.unlink(path)
+
+    def test_taint_helper_js_and_go_triggers(self):
+        """Issue #223: the JS and Go helper triggers fire PATH001 with a
+        taint note, for both parameter flow and return-value flow."""
+        cases = [
+            (".js",
+             "function show(p) {\n"
+             "  fs.readFile(p);\n"
+             "}\n"
+             "show(req.query.f);\n", [2]),
+            (".js",
+             "function getQ() {\n"
+             "  return req.query.q;\n"
+             "}\n"
+             "const q = getQ();\n"
+             "fs.readFile(q);\n", [5]),
+            (".go",
+             "package main\n"
+             "func show(p string) {\n"
+             "\tos.ReadFile(p)\n"
+             "}\n"
+             "func handler(w http.ResponseWriter, r *http.Request) {\n"
+             "\tshow(r.URL.Query().Get(\"f\"))\n"
+             "}\n", [3]),
+            (".go",
+             "package main\n"
+             "func getQ(r *http.Request) string {\n"
+             "\treturn r.URL.Query().Get(\"f\")\n"
+             "}\n"
+             "func handler(w http.ResponseWriter, r *http.Request) {\n"
+             "\tq := getQ(r)\n"
+             "\tos.ReadFile(q)\n"
+             "}\n", [7]),
+        ]
+        sys.path.insert(0, ROOT)
+        import loophole
+        for suffix, src, expected in cases:
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = [f for f in loophole.scan_file(path)
+                            if f.rule_id == "PATH001"]
+                self.assertEqual(sorted(f.line for f in findings),
+                                 expected, f"{suffix} case:\n{src}")
+                self.assertTrue(all(f.taint for f in findings),
+                                "PATH001 from a helper must carry a taint note")
+            finally:
+                os.unlink(path)
+
+    def test_helper_param_does_not_erase_top_level_taint(self):
+        """Issue #223 review: a helper parameter that shares a name with a
+        tainted top-level variable must not clear that variable when the
+        helper's body ends."""
+        src = (
+            "q = input()\n"
+            "open(q)\n"
+            "def show(q):\n"
+            "    open(q)\n"
+            "show(input())\n"
+            "open(q)\n"
+        )
+        sys.path.insert(0, ROOT)
+        import loophole
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = [f for f in loophole.scan_file(path)
+                        if f.rule_id == "PATH001"]
+            self.assertEqual(sorted(f.line for f in findings), [2, 4, 6],
+                             "top-level q stays tainted after show() ends")
+        finally:
+            os.unlink(path)
+
     def test_go_taint_framework_sources(self):
         """Go taint sources cover gin / chi / mux / headers / body
         (issue #101): framework request access taints like the stdlib
