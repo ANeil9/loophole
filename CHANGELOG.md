@@ -134,6 +134,15 @@ All notable changes to Loophole are documented here.
 
 ### Bug fixes
 
+- **Explicit files no longer bypass `.loopholeignore` (fixes #155)**
+  — a file passed directly on the command line used to be scanned
+  even when it matched the ignore file (or `--exclude`), while the
+  same file was skipped in a directory scan. Explicit paths now
+  follow the same policy: ignored files are skipped and counted in
+  `summary.ignored`, and `!pattern` re-includes them. The
+  "scanned 0 files" warning now says the files were ignored or
+  excluded instead of claiming nothing scannable was found.
+
 - **Negative `--max-size` rejected (fixes #229)** — a negative value
   used to silently disable the size cap exactly like `0`. The scan
   now exits 2 with `loophole: --max-size must be >= 0` and scans
