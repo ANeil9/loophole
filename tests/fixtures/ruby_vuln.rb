@@ -39,3 +39,6 @@ doc3 = YAML.load(File.read('config.yml')) # DESER003 (YAML.load dynamic)
 token = rand(1_000_000) # RAND005 (weak randomness for token)
 otp = rand(100000..999999) # RAND005 (OTP)
 safe_token = SecureRandom.hex(32) # safe: SecureRandom
+
+Digest::MD5.hexdigest(password) # CRY001 (MD5 password hash)
+Digest::SHA1.hexdigest(password) # CRY001 (SHA-1 password hash)

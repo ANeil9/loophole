@@ -2336,6 +2336,8 @@ def rule_CRY001(ctx):
                r"password.{0,60}(md5\.New|md5\.Sum)"],
         "php": [r"(?i)(md5\s*\().{0,60}password|"
                r"password.{0,60}\bmd5\s*\("],
+        "rb": [r"(?i)Digest::(MD5|SHA1)\b.{0,60}password|"
+               r"password.{0,60}Digest::(MD5|SHA1)\b"],
     }
     return regex_rule(
         ctx, "CRY001", "high", "MD5 used for password hashing", pats,
@@ -4952,7 +4954,7 @@ RULES = [
     ("RAND001", ("js",), rule_RAND001),
     ("RAND002", ("py",), rule_RAND002),
     ("RAND003", ("go",), rule_RAND003),
-    ("CRY001", ("js", "py", "go", "php"), rule_CRY001),
+    ("CRY001", ("js", "py", "go", "php", "rb"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php"), rule_CRY002),
     ("CRY003", ("js", "py", "go", "php"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
