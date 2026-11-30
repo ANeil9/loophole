@@ -963,6 +963,77 @@ class TestFixtures(unittest.TestCase):
                     self.assertEqual(data["summary"]["skipped"], 1,
                                      "a real binary must stay skipped")
 
+    def test_unwritable_report_path_reports_cleanly(self):
+        """Issue #203: an unwritable report or baseline path died with
+        a raw traceback and exit 1 — the same code as "findings
+        found" — so CI could not tell a broken report path from a
+        dirty scan. All six output flags now print one clean line and
+        exit 2."""
+        flags = ["--json", "--sarif", "--html", "--junit", "--gitlab",
+                 "--write-baseline"]
+        with tempfile.TemporaryDirectory() as tmp:
+            # Benign source: these tests are about the report
+            # writer, not the rules, and a vulnerable literal here
+            # would be flagged when Loophole scans itself.
+            sample = os.path.join(tmp, "a.py")
+            with open(sample, "w") as fh:
+                fh.write("x = 1\n")
+            missing = os.path.join(tmp, "no-such-dir", "out.x")
+            for flag in flags:
+                with self.subTest(flag=flag):
+                    proc = subprocess.run(
+                        [sys.executable, SCANNER, "scan", sample,
+                         "--no-color", "--fail-on", "never",
+                         flag, missing],
+                        capture_output=True, text=True, cwd=ROOT)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    self.assertIn(f"loophole: cannot write {missing}",
+                                  proc.stderr)
+
+    def test_report_path_that_is_a_directory_reports_cleanly(self):
+        """Issue #203: a path that exists but cannot be opened for
+        writing is reported the same way, not as a traceback."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Benign source: these tests are about the report
+            # writer, not the rules, and a vulnerable literal here
+            # would be flagged when Loophole scans itself.
+            sample = os.path.join(tmp, "a.py")
+            with open(sample, "w") as fh:
+                fh.write("x = 1\n")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", sample, "--no-color",
+                 "--fail-on", "never", "--json", tmp],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("cannot write", proc.stderr)
+
+    def test_writable_report_paths_unchanged(self):
+        """Issue #203: a writable path still writes every report and
+        leaves the exit code alone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Benign source: these tests are about the report
+            # writer, not the rules, and a vulnerable literal here
+            # would be flagged when Loophole scans itself.
+            sample = os.path.join(tmp, "a.py")
+            with open(sample, "w") as fh:
+                fh.write("x = 1\n")
+            outs = {}
+            cmd = [sys.executable, SCANNER, "scan", sample, "--no-color",
+                   "--fail-on", "never"]
+            for flag in ["--json", "--sarif", "--html", "--junit",
+                         "--gitlab"]:
+                path = os.path.join(tmp, "r" + flag.lstrip("-"))
+                outs[flag] = path
+                cmd += [flag, path]
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  cwd=ROOT)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for flag, path in outs.items():
+                self.assertTrue(os.path.exists(path),
+                                f"{flag} wrote no report")
+
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
         error and scans nothing, instead of silently disabling the

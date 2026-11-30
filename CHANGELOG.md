@@ -134,6 +134,16 @@ All notable changes to Loophole are documented here.
 
 ### Bug fixes
 
+- **Unwritable report and baseline paths are reported, not raised
+  (fixes #203)** — every one of `--json`, `--sarif`, `--html`,
+  `--junit`, `--gitlab` and `--write-baseline` opened its output with
+  a bare `open()`, so a missing directory killed the run with a raw
+  traceback. Worse, that exit code was 1, which is also "findings
+  found", so CI could not tell a broken report path from a dirty
+  scan. Each now prints `loophole: cannot write <path>: <reason>` on
+  stderr and exits 2, matching the existing baseline and config
+  handling. A writable path behaves exactly as before.
+
 - **UTF-16 source is scanned instead of skipped (fixes #227)** — the
   binary sniff treated any NUL byte in the first 8 KB as binary, and
   UTF-16 text is NUL-dense, so ordinary Windows-authored source was
