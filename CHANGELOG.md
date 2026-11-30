@@ -132,6 +132,14 @@ All notable changes to Loophole are documented here.
   asserted via `EXPECTED` in `tests/selftest.py`. SEC002 coverage was
   extended to the JS, Go and PHP fixtures at the same time.
 
+### Bug fixes
+
+- **Negative `--max-size` rejected (fixes #229)** — a negative value
+  used to silently disable the size cap exactly like `0`. The scan
+  now exits 2 with `loophole: --max-size must be >= 0` and scans
+  nothing. `0` still disables the cap and positive values still cap,
+  as documented.
+
 ## 1.2.2 — 2026-11-27
 
 ### Fixes

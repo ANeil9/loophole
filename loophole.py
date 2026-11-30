@@ -6396,6 +6396,12 @@ def main(argv=None):
                   file=sys.stderr)
         return 2
 
+    if args.max_size < 0:
+        # A negative cap would silently behave like 0 (no cap);
+        # reject it loudly instead (issue #229).
+        print("loophole: --max-size must be >= 0", file=sys.stderr)
+        return 2
+
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
 

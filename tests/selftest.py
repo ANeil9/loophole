@@ -907,6 +907,26 @@ class TestFixtures(unittest.TestCase):
             self.assertTrue(data["findings"])
             self.assertEqual(data["summary"]["skipped"], 1)
 
+    def test_negative_max_size_rejected(self):
+        """Issue #229: a negative --max-size exits 2 with a clear
+        error and scans nothing, instead of silently disabling the
+        cap like 0 does; 0 still disables the cap."""
+        secret = 'API_KEY = "' + "sk-live-" + "abcdef1234567890" + '"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "small.py"), "w") as fh:
+                fh.write(secret)
+            proc, data = run_scan_full(tmp, "--max-size", "-1")
+            self.assertEqual(proc.returncode, 2,
+                             proc.stdout + proc.stderr)
+            self.assertIn("loophole: --max-size must be >= 0",
+                          proc.stderr)
+            self.assertIsNone(data, "no report is written on exit 2")
+            # 0 still disables the cap: the file is scanned and flagged.
+            code, data = scan_json(tmp, "--max-size", "0")
+            self.assertEqual(code, 1,
+                             "SEC001 must be flagged with --max-size 0")
+            self.assertTrue(data["findings"])
+
     def test_deser001_php_taint(self):
         """DESER001 (PHP): unserialize() is high + tainted on user input,
         medium on dynamic data of unknown origin, and silent on string
