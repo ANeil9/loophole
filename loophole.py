@@ -727,6 +727,36 @@ def _rb_code_line(line):
     return "".join(out)
 
 
+def _strip_line_comment(line, markers):
+    """Line up to its first comment marker that lies outside a string.
+
+    Splitting on the marker alone also cuts one inside a literal, which
+    threw away the rest of
+    ``u := "http://" + r.URL.Query().Get("host")`` — the taint source
+    included — so the flow was invisible (issue #151).
+    """
+    in_str = None
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in "\"'`":
+            in_str = ch
+            i += 1
+            continue
+        if any(line.startswith(mark, i) for mark in markers):
+            return line[:i]
+        i += 1
+    return line
+
+
 def _code_line(line, lang):
     """Line with comments stripped (Go //, Ruby # outside strings).
 
@@ -736,7 +766,7 @@ def _code_line(line, lang):
     inside a string is code, not a comment.
     """
     if lang == "go":
-        return line.split("//")[0]
+        return _strip_line_comment(line, ("//",))
     if lang == "rb":
         return _rb_code_line(line)
     return line
@@ -1155,7 +1185,7 @@ def _php_tainted_asof(lines, upto_line):
     tainted = {}
     pat = ASSIGN_PATTERNS["php"][0]
     for line in lines[:upto_line]:
-        code = line.split("//")[0].split("#")[0]
+        code = _strip_line_comment(line, ("//", "#"))
         m = re.search(pat, code)
         if not m:
             continue
