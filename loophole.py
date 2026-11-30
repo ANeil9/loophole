@@ -7300,8 +7300,10 @@ def build_parser():
                    help="print suggested patches as diffs (never modifies)")
     s.add_argument("--severity", default="medium",
                    choices=["critical", "high", "medium"],
-                   help="minimum severity to display: "
-                        "critical, high or medium (default: medium)")
+                   help="minimum severity for the whole run: findings "
+                        "below it appear in no output (console, JSON, "
+                        "SARIF, HTML, JUnit, GitLab, baseline) and never "
+                        "affect the exit code (default: medium)")
     s.add_argument("--fail-on", default=None, dest="fail_on",
                    choices=["critical", "high", "medium", "never"],
                    help="exit 1 when a finding at or above this severity "
@@ -7439,6 +7441,15 @@ def main(argv=None):
                                     jobs=args.jobs)
     cached = stats.get("cached", 0)
     skipped = stats.get("skipped", 0)
+
+    # --severity is the minimum severity for the whole run (issue #71):
+    # filter once, here, so the console report, every report writer
+    # (JSON/SARIF/HTML/JUnit/GitLab), the summary counts, baseline
+    # records and the exit-code decision all see the same findings and
+    # can never contradict each other. Filtering after cache retrieval
+    # keeps the cache severity-agnostic.
+    findings = [f for f in findings
+                if SEV_ORDER[f.severity] <= SEV_ORDER[args.severity]]
 
     if stats.get("scanned", 0) == 0:
         # A scan whose only scannable files were ignored or excluded

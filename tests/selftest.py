@@ -400,6 +400,61 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(len(lines), 40)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
+    def test_severity_filters_whole_run(self):
+        """Issue #71: --severity is the minimum severity for the whole
+        run — console, JSON/SARIF reports, summary counts, baseline
+        records and the exit code all see the same filtered findings,
+        so they can never contradict each other. (The same single
+        filter also covers #199: --write-baseline records only what
+        survives the filter.)"""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n'
+                         "app.run(debug=True)\n")
+            # --severity critical: nothing survives (SEC001 is high,
+            # DBG001 medium), so the console says clean, the JSON
+            # report is empty, the summary is all zeros and the exit
+            # code is 0 — before the fix the exit code was 1.
+            proc, data = run_scan_full(d, "--severity", "critical")
+            self.assertEqual(proc.returncode, 0,
+                             "console said clean but the exit code was 1")
+            self.assertIn("No loopholes found", proc.stdout)
+            self.assertEqual(data["findings"], [],
+                             "JSON still listed sub-critical findings")
+            self.assertEqual(data["summary"]["high"], 0)
+            self.assertEqual(data["summary"]["medium"], 0)
+            # SARIF agrees: no results at --severity critical.
+            with tempfile.NamedTemporaryFile(suffix=".sarif",
+                                            delete=False) as tmp:
+                sarif_path = tmp.name
+            try:
+                run_scan_full(d, "--severity", "critical",
+                              "--sarif", sarif_path)
+                with open(sarif_path) as fh:
+                    sarif = json.load(fh)
+                self.assertEqual(sarif["runs"][0]["results"], [],
+                                 "SARIF still listed sub-critical findings")
+            finally:
+                os.unlink(sarif_path)
+            # --severity high: only SEC001 survives, everywhere.
+            proc, data = run_scan_full(d, "--severity", "high")
+            self.assertEqual(proc.returncode, 1,
+                             "SEC001 is high, so the exit code must be 1")
+            self.assertEqual(rule_ids(data["findings"]), {"SEC001"},
+                             "JSON kept the medium DBG001 finding")
+            self.assertEqual(data["summary"]["high"], 1)
+            self.assertEqual(data["summary"]["medium"], 0)
+            # --write-baseline records only what survives the filter.
+            baseline_path = os.path.join(d, "bl.json")
+            proc, _data = run_scan_full(
+                d, "--severity", "high", "--write-baseline", baseline_path)
+            self.assertEqual(proc.returncode, 0)
+            with open(baseline_path) as fh:
+                baseline = json.load(fh)
+            self.assertEqual(
+                [e["rule_id"] for e in baseline["entries"]], ["SEC001"],
+                "--write-baseline recorded findings below --severity")
+
     def test_annotations_flag_alias(self):
         """Issue #27: --annotations is shorthand for --format annotations."""
         proc = subprocess.run(
