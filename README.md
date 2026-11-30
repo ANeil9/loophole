@@ -514,9 +514,14 @@ legacy.py
 
 Ignored files are skipped during the walk exactly like excluded
 directories, and the count appears as `ignored` in the JSON summary
-(`summary.ignored`) and on the terminal. `--exclude` and the config
-`exclude` keep working and combine with the ignore file. Removing
-`.loopholeignore` restores the skipped findings.
+(`summary.ignored`) and on the terminal. A file passed directly on
+the command line follows the ignore file too — it no longer bypasses
+it — so re-include such a file with `!pattern`. `--exclude` and the
+config `exclude` keep working and combine with the ignore file.
+Removing `.loopholeignore` restores the skipped findings. When a
+scan finds no scannable files because they were all ignored or
+excluded, the warning says so instead of claiming nothing scannable
+was found.
 
 ## Binary and oversized files
 
