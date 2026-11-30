@@ -88,9 +88,12 @@ Use `--fail-on {critical,high,medium,never}` to change the threshold
 (default: `high`). `--fail-on medium` also fails on medium findings;
 `--fail-on never` always exits **0** (report-only). The threshold compares
 against post-override severities (`.loophole.json`), and suppressed findings
-are excluded. `--severity` only filters what is *reported*; `--fail-on`
-decides what *fails*, so `--severity critical --fail-on medium` reports only
-critical findings but still exits 1 for medium ones. Usage errors still exit 2.
+are excluded. `--severity` is the minimum severity for the *whole run*:
+findings below it appear in no output — console, JSON/SARIF/HTML/JUnit/
+GitLab reports, summary counts and baseline records — and never affect the
+exit code. `--fail-on` then decides the exit code among the findings that
+survive `--severity`, so `--severity critical --fail-on medium` exits 1 only
+when a critical finding survives. Usage errors still exit 2.
 
 When several paths are given, each root is scanned with its own
 `.loophole.json` and `.loopholeignore`, and all findings are merged into
