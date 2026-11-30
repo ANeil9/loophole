@@ -6222,11 +6222,21 @@ def write_html(findings, out_path):
 # Output: JUnit XML report (test-style results for CI dashboards)
 # ---------------------------------------------------------------------------
 
+def _junit_text(text):
+    """Render XML 1.0-invalid characters as visible backslash escapes."""
+    # XML 1.0 Char: https://www.w3.org/TR/xml/#charsets
+    return re.sub(
+        r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]",
+        lambda match: match.group().encode("unicode_escape").decode("ascii"),
+        text)
+
+
 def write_junit(findings, out_path):
     """JUnit XML report: one testsuite, one testcase per finding.
 
-    ElementTree escapes all text and attribute values, so the output is
-    always well-formed. A clean scan emits an empty suite with
+    XML-invalid characters become visible backslash escapes before
+    ElementTree escapes markup in text and attributes, keeping the
+    output well-formed. A clean scan emits an empty suite with
     tests="0" failures="0".
     """
     suite = ET.Element("testsuite", {
@@ -6238,15 +6248,15 @@ def write_junit(findings, out_path):
     })
     for f in findings:
         case = ET.SubElement(suite, "testcase", {
-            "classname": f.rule_id,
-            "name": f"{f.path}:{f.line}",
+            "classname": _junit_text(f.rule_id),
+            "name": _junit_text(f"{f.path}:{f.line}"),
         })
         failure = ET.SubElement(case, "failure", {
-            "message": f"[{f.severity}] {f.rule_id}: {f.title}",
-            "type": f.rule_id,
+            "message": _junit_text(f"[{f.severity}] {f.rule_id}: {f.title}"),
+            "type": _junit_text(f.rule_id),
         })
-        failure.text = (f"{f.path}:{f.line}: {f.title}\n"
-                        f"{f.why}\nFix: {f.fix}\n{f.snippet}")
+        failure.text = _junit_text(f"{f.path}:{f.line}: {f.title}\n"
+                                   f"{f.why}\nFix: {f.fix}\n{f.snippet}")
     ET.ElementTree(suite).write(out_path, encoding="utf-8",
                                 xml_declaration=True)
     return out_path

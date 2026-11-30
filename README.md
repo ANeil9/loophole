@@ -604,6 +604,12 @@ results (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
 `<failure>` whose message includes the severity, rule ID and finding
 title. A clean scan emits an empty suite (`tests="0" failures="0"`).
 
+XML 1.0-invalid characters in these attributes and failure details are
+shown as visible backslash escapes, such as `\x01` for a control byte
+or `\ud800` for a lone surrogate. Valid Unicode is retained, and
+ElementTree handles normal XML markup escaping. The original findings
+and other report formats are unchanged.
+
 ## GitLab SAST report
 
 ```bash

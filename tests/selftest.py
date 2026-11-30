@@ -2349,6 +2349,68 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(out)
 
+    def test_junit_report_with_control_character_in_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "control.py")
+            out = os.path.join(d, "report.xml")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write("app.run(debug=True)  # \x01 control character\n")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--junit", out, "--no-color", "--fail-on", "medium"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 1)
+            suite = ET.parse(out).getroot()
+            self.assertEqual(suite.get("tests"), "1")
+            failure = suite.find("testcase/failure")
+            self.assertIn(r"\x01", failure.text)
+            self.assertIn("DBG001", failure.get("type"))
+
+    def test_junit_report_escapes_invalid_xml_characters_in_all_fields(self):
+        sys.path.insert(0, ROOT)
+        import loophole
+
+        invalid = [chr(n) for n in range(32) if n not in (9, 10, 13)]
+        invalid += ["\ud800", "\udfff", "\ufffe", "\uffff"]
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "report.xml")
+            for char in invalid:
+                with self.subTest(codepoint=ord(char)):
+                    text = "before" + char + "after"
+                    finding = loophole.Finding(text, text, text, text, 7,
+                                               text, text, text)
+                    original = finding.to_dict()
+                    loophole.write_junit([finding], out)
+                    suite = ET.parse(out).getroot()
+                    case = suite.find("testcase")
+                    failure = case.find("failure")
+                    escaped = ("\\x%02x" if ord(char) < 256 else
+                               "\\u%04x") % ord(char)
+                    safe = "before" + escaped + "after"
+                    self.assertEqual(case.get("classname"), safe)
+                    self.assertEqual(case.get("name"), safe + ":7")
+                    self.assertEqual(failure.get("type"), safe)
+                    self.assertEqual(failure.get("message"),
+                                     f"[{safe}] {safe}: {safe}")
+                    self.assertEqual(failure.text,
+                                     f"{safe}:7: {safe}\n{safe}\nFix: {safe}\n{safe}")
+                    self.assertEqual(finding.to_dict(), original)
+
+    def test_junit_report_preserves_valid_xml_characters(self):
+        sys.path.insert(0, ROOT)
+        import loophole
+
+        text = "\t\n\r <&>\"' café汉字🙂\x7f\x85\ud7ff\ue000\ufffd\U00010000\U0010ffff"
+        finding = loophole.Finding(text, "high", text, text, 7,
+                                   text, text, text)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "report.xml")
+            loophole.write_junit([finding], out)
+            case = ET.parse(out).getroot().find("testcase")
+            self.assertEqual(case.get("classname"), text)
+            self.assertEqual(case.get("name"), text + ":7")
+            self.assertIn(text.replace("\r", "\n"), case.findtext("failure"))
+
     def test_gitlab_output(self):
         """--gitlab emits a schema-15.x SAST report (issue #26): one
         vulnerability per finding, stable hashed ids, GitLab severity
