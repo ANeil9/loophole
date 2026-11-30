@@ -98,7 +98,10 @@ the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
 baseline / exit code). A file reachable through two of the paths is
 reported once: it is scanned under each path's own config, so the
 result is the union of the separate runs regardless of path order, and
-ignored-file tallies sum across roots.
+ignored-file tallies sum across roots. The shown severity comes from the
+first path (in argument order) that reports the finding, so that path's
+`.loophole.json` overrides apply; `--fail-on` uses the most severe copy,
+so the exit code does not depend on path order.
 
 ## Docker
 

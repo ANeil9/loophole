@@ -5810,7 +5810,12 @@ def _dedupe_findings(findings):
     seen = {}
     deduped = []
     for f in findings:
-        key = (f.path, f.line, f.rule_id, f.title, f.snippet, f.taint)
+        # Compare resolved paths so "proj/x.py" and "./proj/x.py" match.
+        # Compare normalised absolute paths so "proj/x.py", "./proj/x.py"
+        # and the absolute path match. Symlinks are not resolved: a file
+        # and a symlink to it in one root stay distinct, as before.
+        key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
+               f.snippet, f.taint)
         if key in seen:
             existing = deduped[seen[key]]
             if SEV_ORDER[f.severity] < SEV_ORDER[existing._threshold_severity]:
@@ -5839,7 +5844,11 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
     A file reachable through two roots is scanned under each root's
     own config and ignore policy, so the result is the union of the
     separate runs regardless of root order; findings are deduplicated
-    afterwards, so a shared file is still reported once. When two
+    afterwards, so a shared file is still reported once. The copy
+    kept is the one from the first root in argument order, so its
+    reported severity (after that root's .loophole.json overrides) is
+    the one shown; the copies' _threshold_severity is the most severe
+    among them, so --fail-on does not depend on root order. When two
     roots share the same effective config, the file is scanned once:
     the later root reuses the earlier root's results. Within one
     root every spelling is scanned, so a file and a symlink to it are
