@@ -1083,6 +1083,55 @@ class TestFixtures(unittest.TestCase):
                     _code, data = scan_json(target)
                     self.assertEqual(data["findings"], [],
                                      f"{name} should not be scanned")
+    def _custom_rule_dir(self, tmp):
+        """A scan root holding one custom rule and a benign file."""
+        rule = {"id": "ACME001", "severity": "high",
+                "languages": ["py"], "pattern": "acme" + "_secret",
+                "title": "Acme secret", "why": "w", "fix": "f"}
+        with open(os.path.join(tmp, ".loophole.json"), "w") as fh:
+            json.dump({"custom_rules": [rule]}, fh)
+        target = os.path.join(tmp, "c.py")
+        with open(target, "w") as fh:
+            fh.write("x = 1\n")
+        return target
+
+    def _explain(self, target, rule_id):
+        return subprocess.run(
+            [sys.executable, SCANNER, "scan", target, "--no-color",
+             "--explain", rule_id],
+            capture_output=True, text=True, cwd=ROOT)
+
+    def test_explain_knows_custom_rules(self):
+        """Issue #200: --rules listed a custom rule while --explain
+        called it unknown, because --explain never loaded the config.
+        Both now know the same ids."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._custom_rule_dir(tmp)
+            proc = self._explain(target, "ACME001")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for part in ("ACME001", "(custom)", "py", "high",
+                         "Acme secret"):
+                self.assertIn(part, proc.stdout)
+
+    def test_explain_suggests_a_near_miss_custom_rule(self):
+        """Issue #200: an unknown id still exits 2, and the
+        "did you mean" hint now reaches custom ids too."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._custom_rule_dir(tmp)
+            proc = self._explain(target, "ACME002")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("unknown rule 'ACME002'", proc.stderr)
+            self.assertIn("ACME001", proc.stderr)
+
+    def test_explain_built_in_rules_unchanged(self):
+        """Issue #200: built-ins explain exactly as before, with or
+        without a config in the scanned directory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._custom_rule_dir(tmp)
+            proc = self._explain(target, "PATH001")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("PATH001", proc.stdout)
+            self.assertNotIn("(custom)", proc.stdout)
 
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear

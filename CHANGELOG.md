@@ -156,6 +156,15 @@ All notable changes to Loophole are documented here.
   `#!/usr/bin/ruby2.7`). A README, a Makefile and a `#!/bin/sh`
   script stay unscanned. `config.ru` is matched by name rather than
   mapping all of `.ru`, which is not a Ruby extension in general.
+- **`--explain` knows custom rules (fixes #200)** — `scan --rules`
+  loaded the config and listed rules from `.loophole.json` with a
+  `(custom)` marker, but `scan --explain` never loaded a config at
+  all, so the same id was "known" in one command and
+  `unknown rule` in the other. `--explain` now loads the config the
+  way `--rules` does and prints a custom rule's id, languages,
+  severity, title, why and fix, marked `(custom)`. The "did you
+  mean" hint reaches custom ids too, and a genuinely unknown id
+  still exits 2.
 
 - **UTF-16 source is scanned instead of skipped (fixes #227)** — the
   binary sniff treated any NUL byte in the first 8 KB as binary, and

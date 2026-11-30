@@ -5524,12 +5524,32 @@ def _extract_rule_meta(func, rule_id):
     return list(_load_all_rule_meta().get(rule_id, []))
 
 
-def get_rule_info(rule_id):
+def _custom_rule_info(rule):
+    """get_rule_info()-shaped metadata for a rule from a config file.
+
+    A custom rule has exactly one variant: its own severity, title,
+    why and fix.
+    """
+    severity = rule.get("severity", "")
+    return {"id": str(rule.get("id", "")),
+            "languages": list(rule.get("languages", [])),
+            "severity": severity,
+            "description": "",
+            "custom": True,
+            "variants": [{"severity": severity,
+                          "title": rule.get("title", ""),
+                          "why": rule.get("why", ""),
+                          "fix": rule.get("fix", "")}]}
+
+
+def get_rule_info(rule_id, custom_rules=None):
     """Metadata for one rule ID, or None when the ID is unknown.
 
     Returns id, languages, severity (the first variant's severity),
     description (the rule function's docstring, or "") and variants,
-    a list of {severity, title, why, fix} in source order.
+    a list of {severity, title, why, fix} in source order. Rules from
+    a config file are searched after the built-ins, so `--explain`
+    knows every id `--rules` lists (issue #200).
     """
     rid = rule_id.strip().upper()
     for _rid, langs, func in RULES:
@@ -5542,14 +5562,18 @@ def get_rule_info(rule_id):
                 "cwe": rule_cwe(rid),
                 "description": doc,
                 "variants": variants}
+    for rule in custom_rules or ():
+        if str(rule.get("id", "")).strip().upper() == rid:
+            return _custom_rule_info(rule)
     return None
 
 
-def explain_rule(rule_id):
+def explain_rule(rule_id, custom_rules=None):
     """Print one rule's detail for `scan --explain`. Returns exit code."""
-    info = get_rule_info(rule_id)
+    info = get_rule_info(rule_id, custom_rules)
     if info is None:
         valid = [r for r, _, _ in RULES]
+        valid += [str(r.get("id", "")) for r in custom_rules or ()]
         close = difflib.get_close_matches(rule_id.strip().upper(), valid,
                                           n=3, cutoff=0.6)
         print(f"loophole: unknown rule '{rule_id}'", file=sys.stderr)
@@ -5562,7 +5586,7 @@ def explain_rule(rule_id):
         print(f"loophole: no metadata found for rule {info['id']} "
               "(internal error)", file=sys.stderr)
         return 2
-    print(info["id"])
+    print(info["id"] + ("  (custom)" if info.get("custom") else ""))
     print(f"  Languages: {', '.join(info['languages'])}")
     print(f"  Severity: {info['severity']}")
     if info["cwe"]:
@@ -7058,7 +7082,12 @@ def main(argv=None):
     _rule_errors.clear()
 
     if args.command == "scan" and args.explain:
-        return explain_rule(args.explain)
+        # --rules already loads the config to list custom rules; do the
+        # same here so both commands know the same ids (issue #200).
+        explain_config = load_config(
+            args.config, args.paths[0] if args.paths else ".")
+        return explain_rule(args.explain,
+                            explain_config.get("custom_rules", []))
 
     if args.command == "scan" and args.rules:
         rules_config = load_config(args.config,
