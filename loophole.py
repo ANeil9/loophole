@@ -5095,6 +5095,91 @@ def rule_DESER003(ctx):
     return out
 
 
+def _rb_var_permitted(ctx, var, lineno, _depth=0):
+    """True if `var` held a .permit(...) result at the sink line.
+
+    Strong Parameters sanitize: a variable assigned from
+    params.require(...).permit(...) — or a plain copy of one — is safe
+    to pass to a model, even though the generic taint model marks it
+    tainted (its origin mentions `params`). The most recent assignment
+    before the sink decides; comparisons (==, !=, =~, =>) are not
+    assignments and are skipped.
+    """
+    name = var.lstrip("@$")
+    if _depth > 4:
+        return False
+    for j in range(lineno - 2, -1, -1):
+        code = _code_line(ctx.lines[j], "rb")
+        for stmt in _rb_statements(code):
+            m = re.search(
+                r"([@$]{0,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)", stmt)
+            if not m or m.group(1).lstrip("@$") != name:
+                continue
+            before = stmt[m.start():]
+            if re.match(r"[@$]{0,2}[A-Za-z_$\w]*\s*[=!<>]=\s*", before):
+                continue  # ==, !=, <=, >= are comparisons, not assignments
+            if re.match(r"[@$]{0,2}[A-Za-z_$\w]*\s*=\s*[~>]", before):
+                continue  # =~ and => do not assign
+            rhs = m.group(2)
+            if ".permit(" in rhs:
+                return True
+            bare = re.fullmatch(
+                r"\s*([@$]{0,2}[A-Za-z_]\w*)\s*;?\s*", rhs)
+            if bare:
+                return _rb_var_permitted(ctx, bare.group(1), j + 1,
+                                         _depth + 1)
+            return False
+    return False
+
+
+def rule_MASS001(ctx):
+    """Rails mass assignment — model construction/update with raw params."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        for m, args in _rb_call_args(
+                ctx, i,
+                r"\.(?:new|create|update|assign_attributes|"
+                r"update_attributes)!?(?![\w])"):
+            first = _first_arg(args).strip()
+            if not first:
+                continue
+            # Strong Parameters inline: params[:user].permit(...) stays silent.
+            if ".permit(" in args:
+                continue
+            # The argument must BE raw params (or a tainted variable
+            # derived from it): a hash literal with explicit keys
+            # (User.new(name: params[:name])) chooses the attributes
+            # itself and is not mass assignment.
+            bare = re.fullmatch(r"[@$]{0,2}[A-Za-z_]\w*", first)
+            if bare:
+                taint_var, taint_src = ctx.flow(first, i)
+                if not (taint_var or taint_src):
+                    continue
+                if taint_var and _rb_var_permitted(ctx, taint_var, i):
+                    continue
+            elif re.match(r"(?:\bparams\b|request\.(?:params|body)\b|"
+                          r"\bcookies\b)", first):
+                taint_var, taint_src = ctx.flow(first, i)
+                if not (taint_var or taint_src):
+                    continue
+            else:
+                continue
+            out.append(ctx.hit(
+                "MASS001", "high",
+                "Rails mass assignment with unpermitted params", i,
+                "Passing raw request params straight to a model lets an "
+                "attacker set any attribute the model accepts — including "
+                "admin flags — by adding it to the request (CVE-2012-2660 "
+                "was this bug in Rails itself).",
+                "Use Strong Parameters: pass only "
+                "params.require(:user).permit(:name, :email) to the model — "
+                "never raw params or a params sub-hash.",
+                taint=_taint_note(
+                    taint_var, taint_src,
+                    re.search(r"\.(\w+)", m.group(0)).group(1))))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # XSS006 — Python template escaping bypasses (mark_safe / Markup / |safe /
 # autoescape off)
@@ -5179,7 +5264,7 @@ def rule_XSS006(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 71 rules
+# Rule registry — 72 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -5255,6 +5340,7 @@ RULES = [
     ("DESER002", ("js", "py"), rule_DESER002),
     ("XSS006", ("py",), rule_XSS006),
     ("DESER003", ("rb",), rule_DESER003),
+    ("MASS001", ("rb",), rule_MASS001),
 ]
 
 
@@ -5310,6 +5396,8 @@ RULE_CWE = {
     "ERR001": "CWE-209",
     "PROTO001": "CWE-1321",
     "DESER001": "CWE-502", "DESER002": "CWE-502", "DESER003": "CWE-502",
+    # Mass assignment (CWE-915).
+    "MASS001": "CWE-915",
     "NOSQL001": "CWE-943",
     "XXE001": "CWE-611", "XXE002": "CWE-611",
     "REDIR001": "CWE-601", "REDIR002": "CWE-601",
@@ -5372,6 +5460,8 @@ _CWE_NAMES = {
     "CWE-693": "Protection Mechanism Failure",
     "CWE-798": "Use of Hard-coded Credentials",
     "CWE-862": "Missing Authorization",
+    "CWE-915": "Improperly Controlled Modification of "
+               "Dynamically-Determined Object Attributes",
     "CWE-916": "Use of Password Hash With Insufficient Computational "
                "Effort",
     "CWE-918": "Server-Side Request Forgery (SSRF)",
@@ -5560,7 +5650,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 71 rules, fired or not) stays fast. Returns {} when the file
+    all 72 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

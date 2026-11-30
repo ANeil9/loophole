@@ -4,7 +4,14 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 71)
+### New rules (62 → 72)
+
+- **MASS001 (Ruby)** — flags Rails mass assignment (fixes #214): `.new` /
+  `.create` / `.update` / `.assign_attributes` / `.update_attributes`
+  (and the `!` variants) with raw `params` or a tainted variable derived
+  from it. Strong Parameters stay clean — `params.require(:user).permit(...)`
+  assigned to a variable, or `.permit(...)` inline — as do hash literals
+  with explicit keys (`User.new(name: params[:name])`).
 
 - **Ruby support (fixes #23)** — `.rb` and `.erb` files are now scanned
   (ERB as plain Ruby text). Taint sources: `params`, `cookies`,

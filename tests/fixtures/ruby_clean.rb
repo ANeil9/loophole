@@ -35,3 +35,8 @@ dice = rand(1..6)
 
 # system(cmd) is dangerous — a comment naming a sink must stay silent
 # params[:id] is validated upstream — a comment naming a source must not taint
+
+user_params = params.require(:user).permit(:name, :email)
+@user = User.new(user_params) # safe: Strong Parameters
+@account.update(params[:account].permit(:name)) # safe: inline permit
+User.new(name: params[:name]) # safe: explicit keys

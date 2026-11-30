@@ -268,7 +268,7 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
-    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002"},
+    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -325,8 +325,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 71, "SARIF should list all 71 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 71,
+        self.assertEqual(len(rules), 72, "SARIF should list all 72 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 72,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -499,13 +499,13 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 71 rules with full
+        """A clean scan (0 results) still lists all 72 rules with full
         descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 71)
+        self.assertEqual(len(rules), 72)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -623,7 +623,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("71 rules total", proc.stdout)
+        self.assertIn("72 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -740,8 +740,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 71,
-                         "--rules should list 71 rule IDs")
+        self.assertEqual(len(ids), 72,
+                         "--rules should list 72 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -1595,6 +1595,60 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(
                 [f.rule_id for f in findings if f.line == 27],
                 ["DESER003"])
+        finally:
+            os.unlink(path)
+
+    def test_mass001_rails_mass_assignment(self):
+        """MASS001 (issue #214): model construction/update with raw
+        params fires; Strong Parameters and explicit-key hashes stay
+        silent; a tainted variable derived from params fires unless
+        its origin went through .permit(...)."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "@user = User.new(params[:user])\n"                  # 1 MASS001
+            "@account.update(params[:account])\n"                # 2 MASS001
+            "User.create(params[:user])\n"                       # 3 MASS001
+            "user.assign_attributes(params[:user])\n"            # 4 MASS001
+            "attrs = params[:user]\n"                            # 5
+            "User.new(attrs)\n"                                  # 6 MASS001
+            "@user.update_attributes(params[:user])\n"           # 7 MASS001
+            "User.create!(params[:user])\n"                      # 8 MASS001
+            "User.new(params.require(:user))\n"                  # 9 MASS001
+            "user_params = params.require(:user).permit(:name, :email)\n"
+            # 10
+            "@user2 = User.new(user_params)\n"                   # 11 silent
+            "@account2.update(params[:account].permit(:name))\n"  # 12 silent
+            "User.new(name: params[:name])\n"                    # 13 silent
+            "User.new(name: \"x\")\n"                             # 14 silent
+            "clean = {name: \"x\"}\n"                             # 15
+            "User.new(clean)\n"                                  # 16 silent
+            "up = params.require(:u).permit(:a)\n"               # 17
+            "copy = up\n"                                        # 18
+            "User.new(copy)\n"                                   # 19 silent
+            "raw = params[:user]\n"                              # 20
+            "User.new(raw)\n"                                    # 21 MASS001
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (1, 2, 3, 4, 6, 7, 8, 9, 21):
+                self.assertIn(("MASS001", ln), by_key,
+                              f"MASS001 line {ln} missing")
+                self.assertEqual(by_key[("MASS001", ln)].severity, "high")
+            self.assertIn("params", by_key[("MASS001", 1)].taint)
+            self.assertIn("attrs", by_key[("MASS001", 6)].taint)
+            for ln in (11, 12, 13, 14, 16, 19):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 11], [])
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 19], [])
         finally:
             os.unlink(path)
 
