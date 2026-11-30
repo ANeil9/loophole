@@ -3031,6 +3031,31 @@ class TestCache(unittest.TestCase):
                 data["summary"]["cached"], 0,
                 "pre-update caches must be rescanned after rule changes")
 
+    def test_pre_cwe_cache_version_is_rejected(self):
+        """Follow-up bot review on PR #112: CACHE_VERSION was bumped
+        to 3 when the per-finding CWE field was added, so a cache
+        written as version 2 must be rescanned — a stale COOKIE001
+        entry must not report the rule default instead of CWE-1004."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        self.assertEqual(loophole.CACHE_VERSION, 3,
+                         "CACHE_VERSION must be 3 after the CWE field")
+        self.assertEqual(loophole.VERSION, "1.2.2",
+                         "VERSION must stay unchanged by the cache bump")
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            cache = os.path.join(d, "cache.json")
+            scan_json(d, "--cache", cache)
+            with open(cache) as fh:
+                stored = json.load(fh)
+            stored["cache_version"] = 2
+            with open(cache, "w") as fh:
+                json.dump(stored, fh)
+            _, data = scan_json(d, "--cache", cache)
+            self.assertEqual(
+                data["summary"]["cached"], 0,
+                "cache_version 2 entries must be rescanned, not served")
+
     def test_cache_with_baseline(self):
         """Baseline filtering applies after cache retrieval, so a warm
         cached run hides baselined findings exactly like a fresh run."""
@@ -3810,6 +3835,312 @@ class TestCry004JsIvPosition(unittest.TestCase):
             _, findings = scan(path)
         lines = [f["line"] for f in findings if f["rule_id"] == "CRY004"]
         self.assertEqual(lines, [1])
+
+
+class TestCWE(unittest.TestCase):
+    """Issue #31: every rule carries a CWE id, surfaced in --rules,
+    JSON findings, SARIF taxa/rule metadata, the HTML report and the
+    GitLab identifiers."""
+
+    @staticmethod
+    def _module():
+        sys.path.insert(0, ROOT)
+        import loophole
+        return loophole
+
+    def test_every_rule_has_well_formed_cwe(self):
+        """Registry coverage: RULE_CWE maps exactly the rules in
+        RULES, each to a non-empty, well-formed CWE-<number> id, and
+        every mapped CWE has a SARIF taxa name."""
+        mod = self._module()
+        registry = {rid for rid, _langs, _fn in mod.RULES}
+        self.assertEqual(set(mod.RULE_CWE), registry,
+                         "RULE_CWE must cover exactly the RULES registry")
+        for rid, cwe in sorted(mod.RULE_CWE.items()):
+            with self.subTest(rule=rid):
+                self.assertRegex(cwe, r"^CWE-\d+$",
+                                 f"{rid}: malformed CWE id {cwe!r}")
+                self.assertIn(cwe, mod._CWE_NAMES,
+                              f"{rid}: {cwe} has no SARIF taxa name")
+                self.assertEqual(mod.rule_cwe(rid), cwe)
+        self.assertEqual(mod.rule_cwe("NOPE123"), "",
+                         "unknown rule ids must map to no CWE")
+
+    def test_json_findings_carry_cwe(self):
+        _code, findings = scan(os.path.join(FIX, "py_vuln.py"))
+        self.assertTrue(findings, "py_vuln.py produced no findings")
+        for f in findings:
+            with self.subTest(finding=f["rule_id"]):
+                self.assertRegex(f.get("cwe", ""), r"^CWE-\d+$",
+                                 f"{f['rule_id']}: JSON finding has no CWE")
+        sqli = [f for f in findings if f["rule_id"] == "SQLI002"]
+        self.assertTrue(sqli, "no SQLI002 finding in py_vuln.py")
+        self.assertTrue(all(f["cwe"] == "CWE-89" for f in sqli),
+                        "SQLI002 findings must carry CWE-89")
+
+    def test_rules_listing_shows_cwe(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--rules", "."],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0)
+        for cwe in ("CWE-89", "CWE-79", "CWE-78", "CWE-22", "CWE-502"):
+            self.assertIn(cwe, proc.stdout,
+                          f"--rules listing is missing {cwe}")
+        # every rule line carries its CWE
+        lines = [ln for ln in proc.stdout.splitlines()
+                 if re.match(r"^[A-Z]+\d{3}\s", ln)]
+        self.assertEqual(len(lines), len(self._module().RULES),
+                         "--rules must list every rule")
+        for ln in lines:
+            self.assertRegex(ln, r"\bCWE-\d+\b",
+                             f"--rules line has no CWE: {ln!r}")
+
+    def test_explain_shows_cwe(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--explain", "SQLI002"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("CWE-89", proc.stdout,
+                      "--explain SQLI002 must show CWE-89")
+
+    def test_sarif_taxa_and_rule_cwe(self):
+        _code, findings = scan(os.path.join(FIX, "py_vuln.py"))
+        _code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))
+        run = sarif["runs"][0]
+        driver = run["tool"]["driver"]
+        mod = self._module()
+        # CWE descriptors live in run.taxonomies (SARIF 2.1.0 keeps
+        # standard taxonomies there); driver.taxa is reserved for
+        # tool-defined taxonomies, so it must not carry them.
+        self.assertNotIn("taxa", driver,
+                         "CWE taxa must not live in driver.taxa")
+        cwe_tax = [t for t in run.get("taxonomies", [])
+                   if t.get("name") == "CWE"]
+        self.assertEqual(len(cwe_tax), 1,
+                         "SARIF run needs exactly one CWE taxonomy")
+        cwe_tax = cwe_tax[0]
+        guid = cwe_tax.get("guid")
+        self.assertTrue(guid, "CWE taxonomy needs a guid")
+        taxa = cwe_tax.get("taxa", [])
+        self.assertTrue(taxa, "CWE taxonomy has no taxa")
+        taxa_by_id = {t["id"]: t for t in taxa}
+        self.assertEqual(len(taxa), len(taxa_by_id),
+                         "SARIF taxa ids must be unique")
+        taxa_index = {t["id"]: i for i, t in enumerate(taxa)}
+        for cwe, entry in taxa_by_id.items():
+            with self.subTest(cwe=cwe):
+                self.assertRegex(cwe, r"^CWE-\d+$")
+                self.assertTrue(entry.get("name", "").strip())
+                self.assertTrue(entry.get("helpUri", "").startswith(
+                    "https://cwe.mitre.org/data/definitions/"))
+        for rule in driver["rules"]:
+            with self.subTest(rule=rule["id"]):
+                cwe = rule.get("properties", {}).get("cwe", "")
+                self.assertRegex(cwe, r"^CWE-\d+$",
+                                 f"{rule['id']}: rule has no CWE")
+                self.assertEqual(cwe, mod.rule_cwe(rule["id"]),
+                                 f"{rule['id']}: rule CWE is not its mapping")
+                self.assertIn(cwe, taxa_by_id,
+                              f"{rule['id']}: CWE {cwe} missing from taxa")
+                rels = rule.get("relationships", [])
+                self.assertTrue(
+                    any(r.get("target", {}).get("id") == cwe
+                        and r["target"].get("index") == taxa_index[cwe]
+                        and r["target"].get("toolComponent", {}).get("guid")
+                        == guid
+                        for r in rels),
+                    f"{rule['id']}: no guid/index relationship to {cwe}")
+        # Each result's taxa must be exactly its finding's CWE (id and
+        # index), resolved through the taxonomy guid — not merely a
+        # CWE that happens to exist in the taxonomy.
+        finding_cwe = {(f["rule_id"], f["line"]): f["cwe"]
+                       for f in findings}
+        for result in run["results"]:
+            with self.subTest(result=result["ruleId"]):
+                line = result["locations"][0]["physicalLocation"][
+                    "region"]["startLine"]
+                expected = finding_cwe[(result["ruleId"], line)]
+                refs = result.get("taxa", [])
+                self.assertEqual(len(refs), 1,
+                                 f"{result['ruleId']}: result needs "
+                                 "exactly one taxa ref")
+                ref = refs[0]
+                self.assertEqual(ref.get("id"), expected,
+                                 f"{result['ruleId']}: taxa id is not "
+                                 "its finding's CWE")
+                self.assertEqual(ref.get("index"), taxa_index[expected],
+                                 f"{result['ruleId']}: taxa index is not "
+                                 "its finding's CWE")
+                self.assertEqual(
+                    ref.get("toolComponent", {}).get("guid"), guid,
+                    f"{result['ruleId']}: taxa ref lacks the CWE "
+                    "taxonomy guid")
+
+    def test_html_report_shows_cwe(self):
+        with tempfile.NamedTemporaryFile(suffix=".html",
+                                         delete=False) as tmp:
+            out = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan",
+                 os.path.join(FIX, "js_vuln.js"),
+                 "--html", out, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 1)
+            with open(out) as fh:
+                page = fh.read()
+            self.assertRegex(page, r"CWE-798(?!\d)",
+                             "HTML report must show the SEC001 CWE")
+            # Boundary-aware: plain "CWE-79" also matches the "CWE-798"
+            # prefix, so it would pass even with no XSS CWE present.
+            self.assertRegex(page, r"CWE-79(?!\d)",
+                             "HTML report must show an XSS CWE")
+        finally:
+            os.unlink(out)
+
+    def test_gitlab_identifiers_carry_cwe(self):
+        _code, report = scan_gitlab(os.path.join(FIX, "py_vuln.py"))
+        vulns = report["vulnerabilities"]
+        self.assertTrue(vulns, "py_vuln.py produced no vulnerabilities")
+        sqli = [v for v in vulns
+                if v["identifiers"][0]["value"] == "SQLI002"]
+        self.assertTrue(sqli, "no SQLI002 vulnerability in GitLab report")
+        for vuln in sqli:
+            cwe_ids = [i for i in vuln["identifiers"]
+                       if i["type"] == "cwe"]
+            self.assertEqual(len(cwe_ids), 1,
+                             "each vulnerability needs exactly one CWE id")
+            self.assertEqual(cwe_ids[0]["value"], "89")
+            self.assertEqual(cwe_ids[0]["name"], "CWE-89")
+            self.assertTrue(cwe_ids[0]["url"].startswith(
+                "https://cwe.mitre.org/data/definitions/89"))
+
+    def test_bot_review_cwe_remaps(self):
+        """Bot review on PR #112: several rules had the wrong CWE."""
+        mod = self._module()
+        expected = {
+            # Hard-coded private key, not a generic credential.
+            "SEC003": "CWE-321",
+            # MD5/SHA-1 used for password hashing.
+            "CRY001": "CWE-916",
+            "CRY002": "CWE-916",
+            # Missing authentication, not missing authorization.
+            "AUTH001": "CWE-306",
+            # Template injection, not generic code injection.
+            "SSTI001": "CWE-1336",
+        }
+        for rid, cwe in expected.items():
+            with self.subTest(rule=rid):
+                self.assertEqual(mod.rule_cwe(rid), cwe)
+
+    @staticmethod
+    def _scan_source(code, suffix):
+        """Scan a one-off source snippet, return its JSON findings."""
+        with tempfile.NamedTemporaryFile(suffix=suffix, mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return findings
+
+    def test_cookie001_per_finding_cwe(self):
+        """Bot review on PR #112: COOKIE001 must report CWE-614 for
+        a disabled Secure flag and CWE-1004 for HttpOnly findings."""
+        code = (
+            "SESSION_COOKIE_SECURE = False\n"
+            "SESSION_COOKIE_HTTPONLY = False\n"
+            "response.set_cookie('session', token)\n"
+        )
+        findings = self._scan_source(code, ".py")
+        cookies = [f for f in findings if f["rule_id"] == "COOKIE001"]
+        self.assertEqual(len(cookies), 3,
+                         f"expected 3 COOKIE001 findings, got {cookies}")
+        by_line = {f["line"]: f["cwe"] for f in cookies}
+        self.assertEqual(by_line[1], "CWE-614",
+                         "Secure=False must stay CWE-614")
+        self.assertEqual(by_line[2], "CWE-1004",
+                         "HttpOnly=False must be CWE-1004")
+        self.assertEqual(by_line[3], "CWE-1004",
+                         "set_cookie without HttpOnly must be CWE-1004")
+
+    def test_cry004_gcm_nonce_cwe(self):
+        """Bot review on PR #112: a hardcoded GCM nonce is CWE-323,
+        a hardcoded CBC IV (or an IV with no visible mode) stays
+        CWE-329."""
+        gcm = ("const algorithm = 'aes-256-gcm';\n"
+               "const iv = '00112233445566778899aabbccddeeff';\n")
+        plain = "const iv = '00112233445566778899aabbccddeeff';\n"
+        for code, expected in ((gcm, "CWE-323"), (plain, "CWE-329")):
+            with self.subTest(code=code.splitlines()[0]):
+                findings = self._scan_source(code, ".js")
+                ivs = [f for f in findings if f["rule_id"] == "CRY004"]
+                self.assertEqual(len(ivs), 1,
+                                 f"expected 1 CRY004 finding for {code!r}")
+                self.assertEqual(ivs[0]["cwe"], expected)
+
+    def test_cry004_cipher_mode_from_own_call(self):
+        """Follow-up bot review on PR #112: a CBC createCipheriv
+        call directly above a GCM one must not inherit CWE-323 —
+        each call's mode comes from its own algorithm argument."""
+        code = (
+            "const c1 = crypto.createCipheriv('aes-256-cbc', key, "
+            "'0011223344556677');\n"
+            "const c2 = crypto.createCipheriv('aes-256-gcm', key, "
+            "'0011223344556677');\n"
+        )
+        findings = self._scan_source(code, ".js")
+        ivs = [f for f in findings if f["rule_id"] == "CRY004"]
+        self.assertEqual(len(ivs), 2,
+                         f"expected 2 CRY004 findings, got {ivs}")
+        by_line = {f["line"]: f["cwe"] for f in ivs}
+        self.assertEqual(by_line[1], "CWE-329",
+                         "CBC call above a GCM call must stay CWE-329")
+        self.assertEqual(by_line[2], "CWE-323",
+                         "GCM call must be CWE-323")
+
+    def test_sarif_includes_per_finding_override_cwes(self):
+        """Follow-up bot review on PR #112: SARIF must not crash
+        (KeyError) on COOKIE001 CWE-1004 or CRY004 CWE-323 findings
+        — both overrides need a taxonomy entry and a correct index."""
+        cases = (
+            ("SESSION_COOKIE_HTTPONLY = False\n", ".py",
+             "COOKIE001", "CWE-1004"),
+            ("const c = crypto.createCipheriv('aes-256-gcm', key, "
+             "'0011223344556677');\n", ".js",
+             "CRY004", "CWE-323"),
+        )
+        for code, suffix, rule_id, cwe in cases:
+            with self.subTest(rule=rule_id):
+                with tempfile.NamedTemporaryFile(
+                        suffix=suffix, mode="w", delete=False) as tmp:
+                    tmp.write(code)
+                    path = tmp.name
+                try:
+                    code_out, sarif = scan_sarif(path)
+                finally:
+                    os.unlink(path)
+                # Both findings are medium severity, so the scan
+                # exits 0 — the point is that SARIF is written at all
+                # instead of crashing with KeyError.
+                self.assertEqual(code_out, 0,
+                                 f"{rule_id}: SARIF scan should exit 0")
+                run = sarif["runs"][0]
+                taxa = [t for t in run.get("taxonomies", [])
+                        if t.get("name") == "CWE"][0]["taxa"]
+                taxa_index = {t["id"]: i for i, t in enumerate(taxa)}
+                self.assertIn(cwe, taxa_index,
+                              f"{cwe} override missing from SARIF taxa")
+                results = [r for r in run["results"]
+                           if r["ruleId"] == rule_id]
+                self.assertTrue(results, f"no {rule_id} SARIF result")
+                for result in results:
+                    refs = result.get("taxa", [])
+                    self.assertEqual(len(refs), 1)
+                    self.assertEqual(refs[0]["id"], cwe)
+                    self.assertEqual(refs[0]["index"], taxa_index[cwe])
 
 
 if __name__ == "__main__":
